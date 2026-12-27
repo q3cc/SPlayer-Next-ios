@@ -11,7 +11,6 @@ import { usePlaylistStore } from "@/stores/playlist";
 import { useUserStore } from "@/stores/user";
 import { useDownloadStore } from "@/stores/download";
 import { useHeartMode } from "@/composables/useHeartMode";
-import { useResponsiveLayout } from "@/composables/useResponsiveLayout";
 import { useSettingsDialog } from "@/settings/useSettingsDialog";
 import * as player from "@/core/player";
 import IconLucideListMusic from "~icons/lucide/list-music";
@@ -23,6 +22,11 @@ import IconSpHeartMode from "~icons/sp/heart-mode";
 import SButton from "@/components/ui/SButton.vue";
 import SPopselect from "@/components/ui/SPopselect.vue";
 
+defineProps<{
+  /** 由决定侧栏宽度的布局传入，避免 iPad 横屏套用桌面折叠规则 */
+  collapsed: boolean;
+}>();
+
 const { t } = useI18n();
 const router = useRouter();
 const route = useRoute();
@@ -32,7 +36,6 @@ const playlistStore = usePlaylistStore();
 const userStore = useUserStore();
 const downloadStore = useDownloadStore();
 const { enterHeartMode } = useHeartMode();
-const { sidebarCollapsed } = useResponsiveLayout();
 const settingsDialog = useSettingsDialog();
 
 /** 心动模式 */
@@ -346,19 +349,17 @@ onMounted(() => {
 
 <template>
   <div class="flex flex-col h-full">
-    <SideBarLogo :collapsed="sidebarCollapsed" />
+    <SideBarLogo :collapsed="collapsed" />
     <SContextMenu :items="contextMenuItems" @select="onContextMenuSelect">
       <div
         class="flex-1 min-h-0 pb-3 overflow-y-auto transition-[padding] duration-300"
-        :class="
-          sidebarCollapsed ? 'px-2 [&::-webkit-scrollbar]:hidden' : 'px-3 [scrollbar-gutter:stable]'
-        "
+        :class="collapsed ? 'px-2 [&::-webkit-scrollbar]:hidden' : 'px-3 [scrollbar-gutter:stable]'"
         @contextmenu.capture="onMenuContextMenu"
       >
         <SMenu
           :items="menuItems"
           :model-value="activeKey"
-          :collapsed="sidebarCollapsed"
+          :collapsed="collapsed"
           @select="onSelect"
         />
       </div>

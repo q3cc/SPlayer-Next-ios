@@ -128,7 +128,7 @@ const playerBarInnerClass = computed(() => {
       class="desktop-sidebar shrink-0 bg-surface-panel overflow-y-auto z-10 transition-[width,margin] duration-300"
       :class="[appearance.sidebarCollapsed ? 'w-16' : 'w-60', sidebarClass]"
     >
-      <SideBar />
+      <SideBar :collapsed="appearance.sidebarCollapsed" />
     </aside>
 
     <!-- 右侧主区域 -->
