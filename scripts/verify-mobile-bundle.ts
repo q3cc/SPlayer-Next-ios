@@ -41,8 +41,9 @@ if (fs.statSync(entryPath).size > 750_000) {
   fail("移动静态入口超过 750 KB，会拖慢 iPad 首屏启动");
 }
 
+if (/<div id="app"[^>]*\binert\b/.test(html)) fail("移动应用根节点仍禁止交互");
 if (!html.includes("viewport-fit=cover")) fail("缺少 iOS 全屏 viewport-fit=cover");
-if (!html.includes('class="splash-logo"')) fail("缺少内联启动 Logo");
+if (!/<img[^>]+class="[^"]*\bsplash-logo\b[^"]*"/.test(html)) fail("缺少内联启动 Logo");
 if (!javascript.includes("splayer.mobile.settings")) fail("移动端 window.api 桥接未进入 bundle");
 if (!isAndroidBuild && !javascript.includes("iPhone / iPad")) fail("移动播放器实现未进入 bundle");
 if (/\.mobile\s*\{[^}]*display\s*:\s*none/.test(styles)) {

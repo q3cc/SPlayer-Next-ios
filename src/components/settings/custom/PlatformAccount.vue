@@ -3,7 +3,7 @@ import { useDataStore } from "@/stores/data";
 import { toast } from "@/composables/useToast";
 import { getPlatformAccountAdapter } from "@/apis/login/platform";
 import { REPO_NAME } from "@/utils/config";
-import type { Platform } from "@shared/types/platform";
+import { PLATFORM_SHORT_NAME, type Platform } from "@shared/types/platform";
 import type { DropdownMenuItem } from "@/components/ui/SDropdownMenu.vue";
 
 defineOptions({ inheritAttrs: false });
@@ -13,7 +13,7 @@ const dataStore = useDataStore();
 
 const props = defineProps<{ platform: Platform }>();
 const adapter = computed(() => getPlatformAccountAdapter(props.platform));
-const platformName = computed(() => adapter.value.displayName);
+const platformName = computed(() => PLATFORM_SHORT_NAME[props.platform]);
 
 const profile = computed(() => dataStore.getPlatformProfile(props.platform));
 const loggingIn = ref(false);

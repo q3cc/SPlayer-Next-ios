@@ -20,3 +20,16 @@ export const setCachedLyric = (platform: Platform, id: string, value: LyricMatch
 export const clearLyricCache = (): void => {
   clearLyricStorage(PREFIX);
 };
+
+/** 优先复用移动端歌词缓存，未命中时写入成功结果 */
+export const withLyricCache = async (
+  platform: Platform,
+  id: string,
+  fetcher: () => Promise<LyricMatchResult | null>,
+): Promise<LyricMatchResult | null> => {
+  const cached = getCachedLyric(platform, id);
+  if (cached) return cached;
+  const result = await fetcher();
+  if (result) setCachedLyric(platform, id, result);
+  return result;
+};

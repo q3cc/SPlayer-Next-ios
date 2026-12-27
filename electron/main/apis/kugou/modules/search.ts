@@ -15,15 +15,16 @@ import {
   fillCover,
   formatSingerName,
 } from "../core/config";
+import { isExplicitLabel, stripExplicitLabel } from "@shared/utils/explicit";
 import { kgGatewayRequest, kgRequest } from "../core/request";
 import type {
   KGAlbumItem,
   KGArtistItem,
-  KGModule,
   KGPlaylistItem,
   KGSong,
   Quality,
-} from "../core/types";
+} from "@shared/types/platform/kugou";
+import type { KGModule } from "../core/types";
 
 interface MobileSong {
   hash?: string;
@@ -55,6 +56,8 @@ interface MobileSong {
   trans_param?: {
     union_cover?: string;
     pay_block_tpl?: number;
+    /** 歌名后缀（如 "(Explicit)"、"(Live)"） */
+    songname_suffix?: string;
   };
 }
 
@@ -176,13 +179,16 @@ const normalizeFromMobile = (raw: MobileSong): KGSong => {
   const coverTpl = raw.trans_param?.union_cover;
   const artistName = formatMobileArtist(raw.singername);
   const artists = artistName ? artistName.split(" / ").map((name) => ({ id: name, name })) : [];
+  const rawName = decodeName(raw.songname || raw.filename || "");
+  const explicit = isExplicitLabel(raw.trans_param?.songname_suffix) || isExplicitLabel(rawName);
 
   return {
     id: String(raw.audio_id || raw.hash || ""),
     audioId: raw.audio_id ?? 0,
     albumAudioId: raw.album_audio_id,
     hash: raw.hash ?? "",
-    name: decodeName(raw.songname || raw.filename || ""),
+    name: explicit ? stripExplicitLabel(rawName) : rawName,
+    explicit: explicit || undefined,
     artist: artistName,
     artists,
     album: decodeName(raw.album_name ?? ""),
@@ -236,12 +242,16 @@ const normalizeFromLegacy = (raw: LegacySong): KGSong => {
       ? [{ id: artistName, name: artistName }]
       : [];
 
+  const rawName = decodeName(raw.SongName);
+  const explicit = isExplicitLabel(rawName);
+
   return {
     id: String(raw.Audioid || raw.FileHash || ""),
     audioId: raw.Audioid,
     albumAudioId: raw.MixSongID ?? raw.AlbumAudioId,
     hash: raw.FileHash,
-    name: decodeName(raw.SongName),
+    name: explicit ? stripExplicitLabel(rawName) : rawName,
+    explicit: explicit || undefined,
     artist: artistName,
     artists,
     album: decodeName(raw.AlbumName ?? ""),
@@ -408,6 +418,13 @@ const searchArtists = async (keywords: string, page: number, limit: number) => {
   };
 };
 
+/**
+ * 搜索歌单并优先返回可直接请求新版列表的全局 ID
+ * @param keywords - 搜索关键词
+ * @param page - 页码
+ * @param limit - 单页条数
+ * @returns 歌单搜索结果
+ */
 const searchPlaylists = async (keywords: string, page: number, limit: number) => {
   const res = await kgGatewayRequest<{ data?: SearchResponseData<RawKGSpecial> }>(
     "/v1/search/special",
@@ -427,7 +444,7 @@ const searchPlaylists = async (keywords: string, page: number, limit: number) =>
 
   const rawList = res.data?.lists ?? res.data?.info ?? [];
   const playlists: KGPlaylistItem[] = rawList.map((raw) => ({
-    id: String(raw.specialid || raw.gid || ""),
+    id: String(raw.gid || raw.specialid || ""),
     name: decodeName(raw.specialname),
     cover: fillCover(raw.img, 300),
     creator: decodeName(raw.nickname),

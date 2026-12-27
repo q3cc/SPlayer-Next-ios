@@ -2,7 +2,7 @@
 export const isDev = import.meta.env.MODE === "development" || import.meta.env.DEV;
 
 /** 操作系统平台 */
-const platform = window.api.system.platform;
+const platform = window.api?.system?.platform;
 /** 是否为 Windows 系统 */
 export const isWin = import.meta.env.MODE !== "mobile" && platform === "win32";
 /** 是否为 macOS 系统 */
@@ -22,7 +22,7 @@ export const isAndroid =
 export const APP_VERSION = __APP_VERSION__;
 
 /** 安装类型 */
-export const INSTALL_TYPE = window.api.system.installType;
+export const INSTALL_TYPE = window.api?.system?.installType;
 /** 是否为 AppX 安装 */
 export const IS_APPX = INSTALL_TYPE === "appx";
 /** 仓库地址 */

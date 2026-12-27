@@ -1,6 +1,7 @@
 import { loadNativeModule } from "@main/utils/nativeLoader";
 import { getCoverCacheDir, isDev } from "@main/utils/config";
 import { playerLog, nativeLogsDir } from "@main/utils/logger";
+import { getNetworkProxyUrl } from "@main/utils/proxy";
 
 type AudioEngineModule = typeof import("@splayer/audio-engine");
 type PlayerInstance = InstanceType<AudioEngineModule["AudioPlayer"]>;
@@ -11,6 +12,17 @@ let playerInstance: PlayerInstance | null = null;
 /** 实例创建后的回调列表（注册事件、启动轮询等） */
 const onCreatedCallbacks: Array<(inst: PlayerInstance) => void> = [];
 
+/** 重置前释放依赖播放器实例的资源 */
+const onResetCallbacks: Array<() => void> = [];
+
+/**
+ * 注册播放器重置前的资源清理回调
+ * @param callback - 释放实例引用和外部资源的回调
+ */
+export const onPlayerReset = (callback: () => void): void => {
+  onResetCallbacks.push(callback);
+};
+
 /** 获取原生音频引擎模块 */
 export const getEngine = (): AudioEngineModule => {
   if (!audioEngine) {
@@ -19,8 +31,14 @@ export const getEngine = (): AudioEngineModule => {
       throw new Error("Failed to load audio-engine.node");
     }
     audioEngine.initLogger(nativeLogsDir, isDev);
+    syncEngineProxy();
   }
   return audioEngine;
+};
+
+/** 同步新音频流的代理设置，reqwest 使用 socks5h 让代理解析目标域名 */
+export const syncEngineProxy = (): void => {
+  audioEngine?.setHttpProxy(getNetworkProxyUrl()?.replace(/^socks5:/, "socks5h:") ?? null);
 };
 
 /**
@@ -47,6 +65,13 @@ export const getPlayer = (): PlayerInstance => {
 
 /** 销毁播放器实例，下次 getPlayer 时自动重建 */
 export const resetPlayer = (): void => {
+  for (const callback of onResetCallbacks) {
+    try {
+      callback();
+    } catch (error) {
+      playerLog.warn("重置播放器时清理关联资源失败:", error);
+    }
+  }
   if (playerInstance) {
     try {
       playerInstance.stop();
@@ -56,6 +81,14 @@ export const resetPlayer = (): void => {
   }
   playerLog.warn("销毁播放器实例，将在下次操作时重建");
   playerInstance = null;
+};
+
+/**
+ * 将已保存的渐变时长应用到当前实例
+ * @param durationMs - 渐变时长，0 表示关闭
+ */
+export const setFadeDuration = (durationMs: number): void => {
+  playerInstance?.setFadeDuration(durationMs);
 };
 
 /** 同步音量均衡设置到播放器 */
@@ -83,6 +116,15 @@ export const setEqualizerBands = (gainsDb: number[]): void => {
 export const setPreampGain = (preampDb: number): void => {
   if (playerInstance) {
     playerInstance.setPreampGain(preampDb);
+  }
+};
+
+/** 同步 WASAPI 独占模式开关到播放器（仅 Windows 生效） */
+export const setExclusiveMode = (enabled: boolean): void => {
+  if (playerInstance) {
+    playerInstance.setExclusiveMode(enabled).catch((error) => {
+      playerLog.warn("切换音频输出模式失败:", error);
+    });
   }
 };
 

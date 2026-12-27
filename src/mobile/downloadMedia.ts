@@ -23,8 +23,9 @@ export interface DownloadMedia {
   externalLyrics: { format: LyricFormat; path: string }[];
 }
 
-const identity = (track: Track): string =>
-  JSON.stringify([track.source, track.serverId ?? "", track.originalId ?? track.id]);
+const identity = (
+  track: Pick<Track, "id" | "source" | "serverId" | "originalId" | "path">,
+): string => JSON.stringify([track.source, track.serverId ?? "", track.originalId ?? track.id]);
 const rootDirectory = async (): Promise<string> => join(await documentDir(), "Downloads");
 const relativePath = (root: string, path: string): string | null =>
   path.startsWith(root + "/") ? path.slice(root.length + 1) : null;
@@ -64,7 +65,9 @@ export const readDownloadMedia = async (source: string): Promise<DownloadMedia |
 };
 
 /** 按原始歌曲身份查找下载，不受临时缓存开关、音质设置或下载历史清理影响。 */
-export const findDownloadMedia = async (track: Track): Promise<DownloadMedia | null> => {
+export const findDownloadMedia = async (
+  track: Pick<Track, "id" | "source" | "serverId" | "originalId" | "path">,
+): Promise<DownloadMedia | null> => {
   if (track.source === "local") return track.path ? readDownloadMedia(track.path) : null;
   const paths = (await index.getItem<string[]>(identity(track))) ?? [];
   const root = await rootDirectory();

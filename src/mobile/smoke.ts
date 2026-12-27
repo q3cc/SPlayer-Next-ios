@@ -311,7 +311,7 @@ export const runMobileSmokeTest = async (): Promise<void> => {
         {
           name: "qr-login",
           run: async () => {
-            const qr = await neteaseQrLoginAdapter.create();
+            const qr = await neteaseQrLoginAdapter.create(AbortSignal.timeout(30000));
             if (!qr.key || !qr.content.includes("/st/platform/scanlogin"))
               throw new Error("web QR login URL missing");
           },

@@ -60,12 +60,10 @@ describe("移动端歌词缓存", () => {
     callNetease.mockImplementation(async (name: string) => ({
       status: 200,
       body:
-        name === "search"
+        name === "cloudsearch"
           ? {
               result: {
-                songs: [
-                  { id: 28029104, name: "红豆", artists: [{ name: "方大同" }], duration: 240000 },
-                ],
+                songs: [{ id: 28029104, name: "红豆", ar: [{ name: "方大同" }], dt: 240000 }],
               },
             }
           : { code: 200, lrc: { lyric: lyric.content } },

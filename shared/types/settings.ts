@@ -1,5 +1,5 @@
 import type { PluginsConfig, PluginQuality } from "./plugin";
-import type { HotkeyConfig } from "./hotkey";
+import type { HotkeyBindingsMap } from "./hotkey";
 import type { DownloadLyricFormat, DownloadFolderScheme } from "./download";
 
 /** 支持的语言代码 */
@@ -36,6 +36,9 @@ export interface EqualizerSettings {
   preamp: number;
 }
 
+/** 音频输出模式 */
+export type AudioOutputMode = "shared" | "exclusive";
+
 /** 播放器配置 */
 export interface PlayerSettings {
   /** 加载后自动播放 */
@@ -52,6 +55,10 @@ export interface PlayerSettings {
   volume: number;
   /** 音量均衡（响度归一化） */
   loudnessNormalization: boolean;
+  /** 音频输出模式：共享（默认）/ WASAPI 独占（仅 Windows） */
+  audioOutputMode: AudioOutputMode;
+  /** 播放页展开且正在播放时保持屏幕常亮 */
+  keepScreenAwake: boolean;
   /** 均衡器配置 */
   equalizer: EqualizerSettings;
   /** 按 `{Track.id}|{歌词源}` 记忆的歌词偏移（ms，正值为歌词提前）；为 0 时不写入 */
@@ -96,10 +103,15 @@ export interface MediaSettings {
 /** 桌面歌词对齐方式 */
 export type DesktopLyricAlign = "left" | "center" | "right" | "justify";
 
+/** 桌面歌词排列方向 */
+export type DesktopLyricOrientation = "horizontal" | "vertical";
+
 /** 桌面歌词配置 */
 export interface DesktopLyricSettings {
   /** iOS 小窗绘制帧率 */
   pipFrameRate?: number;
+  /** 排列方向 */
+  orientation: DesktopLyricOrientation;
   /** 字号 */
   fontSize: number;
   /** 字重 */
@@ -114,8 +126,6 @@ export interface DesktopLyricSettings {
   align: DesktopLyricAlign;
   /** 逐字高亮 */
   wordByWord: boolean;
-  /** 自动生成逐字效果 */
-  autoGenerateWordByWord: boolean;
   /** 已播放颜色 */
   playedColor: string;
   /** 未播放颜色 */
@@ -221,6 +231,12 @@ export interface TaskbarLyricSettings {
 export interface LibrarySettings {
   /** 扫描目录列表 */
   scanDirs: string[];
+  /** 在曲库中隐藏的文件夹 */
+  hiddenFolders: string[];
+  /** 本地曲库最短曲目时长，单位毫秒，0 表示不过滤 */
+  minDurationMs: number;
+  /** 本地音乐标签中的歌手分隔符 */
+  artistSeparators: string[];
 }
 
 /** 流媒体总开关 */
@@ -320,16 +336,16 @@ export interface McpAgentApp {
 export interface OnlineLyricSettings {
   /** 启用在线 TTML 歌词 */
   enableOnlineTTMLLyric: boolean;
-  /** AMLL TTML DB 服务地址，需含 %s 占位符 */
+  /** AMLL TTML DB 镜像地址模板，需含 %s，%p 可选；留空使用官方 API */
   amllDbServer: string;
 }
 
 /** 本地歌词配置 */
 export interface LocalLyricSettings {
-  /** 启用本地 TTML 歌词库：从指定目录按元信息匹配 .ttml，命中优先于在线源 */
-  enableLocalTTMLOverride: boolean;
-  /** 本地 TTML 歌词库目录 */
-  repoDir: string;
+  /** 启用本地歌词库：从指定目录按元信息或文件名中的歌曲 ID 匹配，命中优先于在线源 */
+  enableLocalLyricOverride: boolean;
+  /** 本地歌词库目录列表，靠前的目录优先 */
+  repoDirs: string[];
 }
 
 /** 歌曲缓存配置 */
@@ -348,6 +364,8 @@ export interface CacheSettings {
   dir: string | null;
   /** 歌曲文件级缓存 */
   songCache: SongCacheSettings;
+  /** 动态封面缓存上限（MB），超限按最近使用淘汰 */
+  motionCoverSizeLimitMb: number;
 }
 
 /** 下载配置 */
@@ -358,7 +376,7 @@ export interface DownloadSettings {
   dir: string | null;
   /** 下载音质 */
   quality: PluginQuality;
-  /** 模拟播放下载：网易云用播放接口替代下载接口，避免占用每日下载次数 */
+  /** 模拟播放下载：NCM 用播放接口替代下载接口，避免占用每日下载次数 */
   usePlaybackForDownload: boolean;
   /** 文件名模板，支持 {artist} {title} {album}；不含子目录 */
   fileTemplate: string;
@@ -380,7 +398,7 @@ export interface DownloadSettings {
   lyricFileFormat: DownloadLyricFormat;
 }
 
-/** 主窗口几何 */
+/** 主窗口几何（旧版持久化数据，仅供迁移到 Electron 内置窗口状态） */
 export interface MainWindowState {
   width: number;
   height: number;
@@ -422,18 +440,21 @@ export interface WindowStates {
   taskbarLyric: TaskbarLyricWindowState;
 }
 
+/** 应用更新通道候选值，同时作为运行时校验名单 */
+export const UPDATE_CHANNELS = ["stable", "beta", "nightly"] as const;
+
 /** 应用更新通道 */
-export type UpdateChannel = "stable" | "beta" | "alpha" | "action";
+export type UpdateChannel = (typeof UPDATE_CHANNELS)[number] | "alpha" | "action";
 
 /** 应用更新配置 */
 export interface AppUpdateSettings {
   /** 自动检查更新 */
   autoCheck: boolean;
-  /** 更新通道：stable 正式通道 / beta 预览通道 / alpha 内测通道 */
+  /** 更新通道：stable 正式通道 / beta 预览通道 / nightly 持续构建通道 */
   channel: UpdateChannel;
 }
 
-/** NCM 听歌打卡上报方式 */
+/** 播放日志上报协议 */
 export type NeteaseScrobbleMode = "legacy" | "ncbl";
 
 /** KG 登录版本 */
@@ -491,7 +512,7 @@ export interface SystemConfig {
     onboardingCompleted: boolean;
     /** 用户已同意的协议版本号 */
     agreedAgreementVersion: number;
-    /** NCM请求注入国内 IP（X-Real-IP/X-Forwarded-For） */
+    /** NCM 请求注入国内 IP（X-Real-IP/X-Forwarded-For） */
     neteaseRealIp: boolean;
     /** KG 登录版本（standard 标准版 / concept 概念版） */
     kugouLoginVersion: KugouLoginVersion;
@@ -499,8 +520,12 @@ export interface SystemConfig {
     networkProxy: NetworkProxySettings;
     /** 听歌打卡开关 */
     neteaseScrobbleEnabled: boolean;
-    /** 听歌打卡上报方式 */
+    /** 播放日志上报协议 */
     neteaseScrobbleMode: NeteaseScrobbleMode;
+    /** 启用人声分离 */
+    vocalSeparationEnabled: boolean;
+    /** 切歌时保留人声分离效果 */
+    keepVocalBalanceOnTrackChange: boolean;
     /** 注册为 Orpheus 协议处理程序，抢占网页端「用客户端打开」 */
     registerOrpheusProtocol: boolean;
   };
@@ -509,21 +534,24 @@ export interface SystemConfig {
   /** 插件系统配置 */
   plugins: PluginsConfig;
   /** 快捷键配置（独立于其他配置，由 hotkey 模块独占） */
-  hotkeys: HotkeyConfig;
+  hotkeys: {
+    globalEnabled: boolean;
+    bindings: Partial<HotkeyBindingsMap>;
+  };
 }
 
 /** 配置 API */
 export interface ConfigApi {
   /** 获取单个配置项（点号路径，如 "player.fadeDuration"） */
   get: (keyPath: string) => Promise<unknown>;
-  /** 写入单个配置项 */
+  /** 单项配置完成原子写盘后返回 */
   set: (keyPath: string, value: unknown) => Promise<void>;
   /** 获取全部配置 */
   getAll: () => Promise<SystemConfig>;
-  /** 重置为默认值 */
-  reset: () => Promise<void>;
-  /** 整盘替换主进程配置 */
-  replaceAll: (config: unknown) => Promise<void>;
+  /** 重置配置并返回已落盘的快照 */
+  reset: () => Promise<SystemConfig>;
+  /** 恢复备份并返回补全、迁移后已落盘的快照 */
+  replaceAll: (config: unknown) => Promise<SystemConfig>;
   /** 写入用户选择的备份文件 */
   exportToFile: (payload: unknown) => Promise<{ ok: boolean; reason?: "canceled" | "writeFailed" }>;
   /** 读取用户选择的备份文件 */

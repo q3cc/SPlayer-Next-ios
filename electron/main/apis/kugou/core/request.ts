@@ -4,7 +4,7 @@ import { fetchWithProxy } from "@main/utils/proxy";
  *
  * 提供两种请求方式：
  * - kgRequest: 基础 HTTP GET 请求（用于 mobilecdn、songsearch、lyrics 等公开接口）
- * - kgGatewayRequest: KG网关鉴权请求（自动注入设备标识、时间戳、签名与网关路由头）
+ * - kgGatewayRequest: KG 网关鉴权请求（自动注入设备标识、时间戳、签名与网关路由头）
  */
 
 import { KG_GATEWAY_URL, getKgAppid, getKgClientver } from "./config";
@@ -24,6 +24,25 @@ export interface KGRawBody {
   data?: unknown;
   info?: unknown;
   [key: string]: unknown;
+}
+
+export class KugouGatewayError extends Error {
+  /**
+   * 保留 KG 网关业务错误码，供调用方区分过期会话和单档音质不可用
+   * @param code - 上游错误码
+   * @param message - 上游错误描述
+   */
+  constructor(
+    readonly code: number,
+    message: string,
+  ) {
+    super(`KG Gateway API error: code=${code}, msg=${message}`);
+  }
+
+  /** 是否需要续期当前登录 */
+  get sessionExpired(): boolean {
+    return this.code === 20017 || this.code === 20018;
+  }
 }
 
 /**
@@ -64,7 +83,7 @@ export interface GatewayRequestOptions {
 }
 
 /**
- * 发送带 Android 签名的KG网关请求
+ * 发送带 Android 签名的 KG 网关请求
  * @param path - 网关相对路径（如 /v1/search/album）
  * @param options - 请求配置项
  * @returns 解析后的 JSON body
@@ -151,10 +170,11 @@ export const kgGatewayRequest = async <T = KGRawBody>(
   const cleaned = cleanKgResponse(rawText);
   const body = JSON.parse(cleaned) as KGRawBody;
 
-  const code = body.error_code ?? body.errcode ?? body.err_code ?? 0;
+  const code = Number(body.error_code ?? body.errcode ?? body.err_code ?? 0);
   if (code !== 0 && code !== 200) {
-    throw new Error(
-      `KG Gateway API error: code=${code}, msg=${body.msg || body.error || "unknown"}`,
+    throw new KugouGatewayError(
+      code,
+      String(body.msg || body.errmsg || body.error_msg || body.error || "unknown"),
     );
   }
 

@@ -12,6 +12,7 @@ export const requestPlugin = async (
   url: string,
   options: HostRequestOptions = {},
   signal?: AbortSignal,
+  redirect: RequestRedirect = "follow",
 ): Promise<HostRequestResult> => {
   let parsed: URL;
   try {
@@ -28,6 +29,7 @@ export const requestPlugin = async (
   );
   const response = await fetchWithProxy(url, {
     method,
+    redirect,
     headers: options.headers,
     body: options.body instanceof Uint8Array ? options.body.slice().buffer : options.body,
     signal: signal ?? AbortSignal.timeout(timeout),
@@ -67,7 +69,10 @@ export const requestPlugin = async (
 };
 
 /** 在线脚本导入与更新使用相同的大小和超时限制。 */
-export const fetchPluginScript = async (url: string): Promise<string> => {
+export const fetchPluginScript = async (
+  url: string,
+  redirect: RequestRedirect = "follow",
+): Promise<string> => {
   const parsed = new URL(url);
   if (
     parsed.protocol !== "https:" &&
@@ -75,7 +80,7 @@ export const fetchPluginScript = async (url: string): Promise<string> => {
   ) {
     throw new Error("请使用 HTTPS 插件链接");
   }
-  const result = await requestPlugin(url, { timeout: INSTALL_URL_TIMEOUT });
+  const result = await requestPlugin(url, { timeout: INSTALL_URL_TIMEOUT }, undefined, redirect);
   if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
   return result.body as string;
 };

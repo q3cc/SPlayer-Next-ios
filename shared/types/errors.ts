@@ -31,6 +31,10 @@ export enum ErrorCode {
   // 在线源相关
   /** 无法获取播放地址（API + 插件都失败） */
   URL_RESOLVE_FAILED = "URL_RESOLVE_FAILED",
+  /** 已解析的临时地址需要更新 */
+  MEDIA_URL_EXPIRED = "MEDIA_URL_EXPIRED",
+  /** 当前播放已无法继续 */
+  PLAYBACK_FAILED = "PLAYBACK_FAILED",
   /** 未找到支持该平台的插件 */
   NO_PLUGIN_AVAILABLE = "NO_PLUGIN_AVAILABLE",
   /** 在线平台登录态已失效 */
@@ -57,8 +61,12 @@ export enum ErrorCode {
   SCAN_DIR_NOT_FOUND = "SCAN_DIR_NOT_FOUND",
   /** 用户取消了目录选择 */
   SCAN_DIR_NOT_SELECTED = "SCAN_DIR_NOT_SELECTED",
+  /** 目录与已有扫描目录存在嵌套关系 */
+  SCAN_DIR_NESTED = "SCAN_DIR_NESTED",
 
   // 通用
+  /** 当前账号没有执行操作所需的权限 */
+  PERMISSION_DENIED = "PERMISSION_DENIED",
   /** 加载已被更新的 load/stop 取代（快速切歌、停止），属正常竞态结果，前端静默处理 */
   LOAD_SUPERSEDED = "LOAD_SUPERSEDED",
   /** 连续播放失败达到上限 */

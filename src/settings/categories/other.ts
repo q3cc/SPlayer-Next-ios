@@ -1,5 +1,6 @@
 import type { SettingCategory } from "@/types/settings-schema";
-import PlatformAccount from "@/components/settings/custom/PlatformAccount.vue";
+
+import SkipKeywordsConfig from "@/components/settings/custom/SkipKeywordsConfig.vue";
 import IconLucideSettings from "~icons/lucide/settings";
 
 const otherCategory: SettingCategory = {
@@ -7,61 +8,9 @@ const otherCategory: SettingCategory = {
   icon: IconLucideSettings,
   sections: [
     {
-      id: "platformLogin",
-      tag: { text: "Beta" },
-      items: [
-        {
-          key: "qmAccount",
-          type: "custom",
-          component: PlatformAccount,
-          componentProps: { platform: "qqmusic" },
-          fullWidth: true,
-          keywords: [
-            "settings.platformLogin.title",
-            "settings.platformLogin.desc",
-            "settings.platformLogin.loginWeb",
-            "settings.platformLogin.manualCookie",
-          ],
-        },
-        {
-          key: "kgAccount",
-          type: "custom",
-          component: PlatformAccount,
-          componentProps: { platform: "kugou" },
-          fullWidth: true,
-          keywords: [
-            "settings.platformLogin.title",
-            "settings.platformLogin.desc",
-            "settings.platformLogin.loginQr",
-            "settings.platformLogin.manualCookie",
-          ],
-        },
-      ],
-    },
-    {
-      id: "platformConfig",
-      tag: { text: "Beta" },
-      items: [
-        {
-          key: "kugouLoginVersion",
-          type: "select",
-          binding: { store: "settings", path: "system.system.kugouLoginVersion" },
-          options: [
-            { value: "standard", labelKey: "settings.kugouLoginVersion.standard" },
-            { value: "concept", labelKey: "settings.kugouLoginVersion.concept" },
-          ],
-          defaultValue: "standard",
-          confirm: {
-            titleKey: "settings.confirm.kugouLoginVersionTitle",
-            contentKey: "settings.confirm.kugouLoginVersionContent",
-            type: "warning",
-          },
-        },
-      ],
-    },
-    {
       id: "preset",
       items: [
+        { key: "skipKeywordsSongs", type: "custom", component: SkipKeywordsConfig },
         {
           key: "fuckDjMode",
           type: "switch",
@@ -84,6 +33,12 @@ const otherCategory: SettingCategory = {
           key: "hideQualityTag",
           type: "switch",
           binding: { store: "settings", path: "preset.hideQualityTag" },
+          defaultValue: false,
+        },
+        {
+          key: "hideExplicitTag",
+          type: "switch",
+          binding: { store: "settings", path: "preset.hideExplicitTag" },
           defaultValue: false,
         },
         {

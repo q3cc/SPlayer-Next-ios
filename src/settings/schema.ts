@@ -4,6 +4,7 @@ import appearanceCategory from "./categories/appearance";
 import playerCategory from "./categories/player";
 import lyricCategory from "./categories/lyric";
 import externalLyricCategory from "./categories/externalLyric";
+import platformCategory from "./categories/platform";
 import hotkeysCategory from "./categories/hotkeys";
 import servicesCategory from "./categories/services";
 import aiIntegrationCategory from "./categories/aiIntegration";
@@ -12,6 +13,7 @@ import downloadCategory from "./categories/download";
 import localCacheCategory from "./categories/localCache";
 import pluginsCategory from "./categories/plugins";
 import otherCategory from "./categories/other";
+import { updateSection } from "./sections/update";
 import AboutSettings from "@/components/settings/custom/AboutSettings.vue";
 import { isIOS, isMobile } from "@/utils/config";
 import IconLucideInfo from "~icons/lucide/info";
@@ -74,6 +76,7 @@ export const settingsSchema: SettingCategory[] = [
   playerCategory,
   lyricCategory,
   ...(isIOS ? [mobileExternalLyric] : isMobile ? [] : [externalLyricCategory, hotkeysCategory]),
+  platformCategory,
   servicesCategory,
   aiIntegrationCategory,
   mediaSourceCategory,
@@ -81,5 +84,10 @@ export const settingsSchema: SettingCategory[] = [
   localCacheCategory,
   pluginsCategory,
   otherCategory,
-  { id: "about", icon: IconLucideInfo, component: AboutSettings },
+  {
+    id: "about",
+    icon: IconLucideInfo,
+    component: AboutSettings,
+    sections: isMobile ? [] : [updateSection],
+  },
 ];

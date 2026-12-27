@@ -88,10 +88,10 @@ describe("QM/KG 移动端登录流程", () => {
   });
 
   it("酷狗二维码、等待、授权与持久化使用同一实现", async () => {
-    const { loginQrKey, loginQrCheck } =
+    const { loginQrKey, loginQrCheck, loginQrCommit } =
       await import("../../electron/main/apis/kugou/modules/login_qr");
     nativeFetch.mockResolvedValueOnce(Response.json({ data: { qrcode: "kg-qr" } }));
-    expect(await loginQrKey({})).toMatchObject({ key: "kg-qr" });
+    expect(await loginQrKey({ key: "kg-qr" })).toMatchObject({ key: "kg-qr" });
     nativeFetch.mockResolvedValueOnce(Response.json({ data: { status: 2 } }));
     expect(await loginQrCheck({ key: "kg-qr" })).toMatchObject({ status: 2 });
     expect(getSessionCookies("kugou")).toEqual({});
@@ -99,16 +99,20 @@ describe("QM/KG 移动端登录流程", () => {
       Response.json({ data: { status: 4, token: "kg-token", userid: 456, username: "KG tester" } }),
     );
     expect(await loginQrCheck({ key: "kg-qr" })).toMatchObject({ status: 4 });
+    await loginQrCommit({ key: "kg-qr" });
     expect(getSessionCookies("kugou")).toMatchObject({ token: "kg-token", userid: "456" });
     clearSessionCookies("kugou");
     expect(getSessionCookies("kugou")).toEqual({});
   });
 
   it("酷狗授权缺凭据时不覆盖原登录态", async () => {
-    const { loginQrCheck } = await import("../../electron/main/apis/kugou/modules/login_qr");
+    const { loginQrCheck, loginQrKey } =
+      await import("../../electron/main/apis/kugou/modules/login_qr");
+    nativeFetch.mockResolvedValueOnce(Response.json({ data: { qrcode: "kg-qr" } }));
+    await loginQrKey({ key: "kg-qr" });
     saveSessionCookies("kugou", { token: "existing", userid: "1" });
     nativeFetch.mockResolvedValueOnce(Response.json({ data: { status: 4 } }));
-    await expect(loginQrCheck({ key: "kg-qr" })).rejects.toThrow("token");
+    await expect(loginQrCheck({ key: "kg-qr" })).rejects.toThrow("credentials missing");
     expect(getSessionCookies("kugou").token).toBe("existing");
   });
 

@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { dialog, ipcMain } from "electron";
 import { store } from "@main/store";
+import { pruneLocalLyricRepos } from "@main/services/localLyricRepo";
 import type { ConfigPath } from "@main/store/types";
 import { systemLog } from "@main/utils/logger";
 import {
@@ -10,11 +11,15 @@ import {
 } from "@main/services/media";
 import { reloadConfig as reloadLastfmConfig } from "@main/services/lastfm";
 import {
+  setFadeDuration,
   setNormalizationEnabled,
   setEqualizerEnabled,
   setEqualizerBands,
   setPreampGain,
+  setExclusiveMode,
+  syncEngineProxy,
 } from "@main/services/engine";
+import { applyGlobalFetchProxy, applySessionsProxy } from "@main/utils/proxy";
 import {
   setTaskbarProgress,
   applyMainWindowZoom,
@@ -32,19 +37,43 @@ import { startServer, stopServer } from "@main/server";
 import { startMcpServer, stopMcpServer } from "@main/services/mcp/http";
 import { setOrpheusProtocolRegistered } from "@main/services/orpheus";
 import { setTaskbarThumbnailEnabled } from "@main/services/thumbnail";
-import { applyChannelChange } from "@main/services/updater";
-import type { UpdateChannel } from "@shared/types/settings";
+import { syncVocalSettings } from "./vocalBalance";
+import { getUpdateState, syncUpdateChannel } from "@main/services/updater";
+import { UPDATE_CHANNELS } from "@shared/types/settings";
+import type { EqualizerSettings } from "@shared/types/settings";
+import { refreshPowerBlocker } from "@main/utils/powerBlocker";
+import { cancelKugouQrLogin } from "@main/apis/kugou/modules/login_qr";
 
 /**
  * 应用配置写入后的副作用
  * @param keyPath - 配置路径
  * @param value - 新值
- * @param previous - 写入前的旧值
+ * @param previousEqualizer - 整组均衡器保存前的配置
  */
-const applyConfigChange = (keyPath: string, value: unknown, previous: unknown): void => {
+const applyConfigChange = (
+  keyPath: string,
+  value: unknown,
+  previousEqualizer?: EqualizerSettings,
+): void => {
   switch (keyPath) {
+    case "system":
+    case "system.vocalSeparationEnabled":
+    case "system.keepVocalBalanceOnTrackChange":
+      syncVocalSettings();
+      break;
+    case "localLyric":
+    case "localLyric.repoDirs":
+    case "localLyric.enableLocalLyricOverride":
+      pruneLocalLyricRepos();
+      break;
+    case "player.keepScreenAwake":
+      refreshPowerBlocker();
+      break;
     case "update.channel":
-      applyChannelChange(previous as UpdateChannel, value as UpdateChannel);
+      syncUpdateChannel();
+      break;
+    case "system.kugouLoginVersion":
+      cancelKugouQrLogin();
       break;
     case "media.systemMediaControls":
       value ? enableMedia() : disableMedia();
@@ -60,9 +89,24 @@ const applyConfigChange = (keyPath: string, value: unknown, previous: unknown): 
     case "lastfm.loveSync":
       reloadLastfmConfig();
       break;
+    case "player.fadeEnabled":
+    case "player.fadeDuration": {
+      const { fadeEnabled, fadeDuration } = store.get("player");
+      setFadeDuration(fadeEnabled ? fadeDuration : 0);
+      break;
+    }
     case "player.loudnessNormalization":
       setNormalizationEnabled(value as boolean);
       break;
+    case "player.equalizer": {
+      const { enabled, bands, preamp } = store.get("player.equalizer");
+      if (bands.some((gain, index) => gain !== previousEqualizer?.bands[index])) {
+        setEqualizerBands(bands);
+      }
+      if (preamp !== previousEqualizer?.preamp) setPreampGain(preamp);
+      if (enabled !== previousEqualizer?.enabled) setEqualizerEnabled(enabled);
+      break;
+    }
     case "player.equalizer.enabled":
       setEqualizerEnabled(value as boolean);
       break;
@@ -71,6 +115,12 @@ const applyConfigChange = (keyPath: string, value: unknown, previous: unknown): 
       break;
     case "player.equalizer.preamp":
       setPreampGain(value as number);
+      break;
+    case "player.audioOutputMode":
+      // 独占模式仅 Windows 引擎支持；切模式后重建输出立即生效
+      if (isWin) {
+        setExclusiveMode(value === "exclusive");
+      }
       break;
     case "system.taskbarProgress":
       if (!value) setTaskbarProgress(-1);
@@ -117,6 +167,11 @@ const applyConfigChange = (keyPath: string, value: unknown, previous: unknown): 
       if (isWin) applyTaskbarLyricLayout();
       break;
   }
+  if (keyPath.startsWith("system.networkProxy")) {
+    syncEngineProxy();
+    applyGlobalFetchProxy().catch((err) => systemLog.warn("[proxy] apply fetch proxy failed", err));
+    applySessionsProxy().catch((err) => systemLog.warn("[proxy] apply sessions proxy failed", err));
+  }
   // 桌面歌词配置变更广播到所有窗口
   if (keyPath.startsWith("desktopLyric.")) {
     broadcast("desktopLyric:configChange", store.get("desktopLyric"));
@@ -135,24 +190,41 @@ const applyConfigChange = (keyPath: string, value: unknown, previous: unknown): 
 export const registerConfigIpc = (): void => {
   ipcMain.handle("config:get", (_event, keyPath: string) => store.get(keyPath as ConfigPath));
   ipcMain.handle("config:set", (_event, keyPath: string, value: unknown) => {
-    if (
-      keyPath === "update.channel" &&
-      value !== "stable" &&
-      value !== "beta" &&
-      value !== "alpha"
-    ) {
+    if (keyPath === "update.channel" && getUpdateState().phase === "installing") {
+      throw new Error("安装启动中，无法切换更新通道");
+    }
+    if (keyPath === "update.channel" && !UPDATE_CHANNELS.some((channel) => channel === value)) {
       throw new Error(`无效的更新通道: ${String(value)}`);
     }
-    const previous = store.get(keyPath as ConfigPath);
-    store.set(keyPath, value);
-    applyConfigChange(keyPath, value, previous);
+    const previousEqualizer =
+      keyPath === "player.equalizer" ? store.get("player.equalizer") : undefined;
+    store.setAndFlush(keyPath, value);
+    try {
+      applyConfigChange(keyPath, value, previousEqualizer);
+    } catch (error) {
+      systemLog.error(`[config] 应用已保存的配置失败: ${keyPath}`, error);
+    }
   });
   ipcMain.handle("config:getAll", () => store.store);
-  ipcMain.handle("config:reset", () => store.clear());
+  ipcMain.handle("config:reset", () => {
+    if (getUpdateState().phase === "installing") throw new Error("安装启动中，无法重置配置");
+    store.clear();
+    pruneLocalLyricRepos();
+    syncVocalSettings();
+    syncUpdateChannel();
+    refreshPowerBlocker();
+    return store.store;
+  });
 
   /** 替换整盘配置 */
   ipcMain.handle("config:replaceAll", (_event, payload: unknown) => {
+    if (getUpdateState().phase === "installing") throw new Error("安装启动中，无法替换配置");
     store.replaceAll(payload);
+    pruneLocalLyricRepos();
+    syncVocalSettings();
+    syncUpdateChannel();
+    refreshPowerBlocker();
+    return store.store;
   });
 
   /** 备份 */

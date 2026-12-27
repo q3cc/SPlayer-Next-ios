@@ -34,6 +34,7 @@ export const resolveKugouUrl = async (
         albumId: track.album?.id,
         level: clampQuality(level, track),
         freePart,
+        durationMs: track.duration,
       });
       if (result.code === 200 && result.data?.url) {
         return {

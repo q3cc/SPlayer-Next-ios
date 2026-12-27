@@ -16,7 +16,7 @@ vi.mock("@/stores/settings", () => ({ useSettingsStore: () => mocks.settings }))
 vi.mock("@/stores/status", () => ({ useStatusStore: () => mocks.status }));
 vi.mock("@/stores/media", () => ({ useMediaStore: () => mocks.media }));
 vi.mock("@vueuse/core", () => ({ useDocumentVisibility: () => visibility }));
-vi.mock("@/components/player/FullPlayer/index.vue", () => ({
+vi.mock("@/components/player/FullPlayer/MobileFullPlayer.vue", () => ({
   default: { template: "<div data-original />" },
 }));
 vi.mock("@/components/player/AppleMusicPlayer/index.vue", () => ({

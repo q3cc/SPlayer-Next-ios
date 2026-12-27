@@ -1,7 +1,7 @@
 import { mount } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 import { expect, it, vi } from "vitest";
-import BackgroundRender from "./BackgroundRender.vue";
+import BackgroundRender from "./MobileBackgroundRender.vue";
 
 const renderer = vi.hoisted(() => ({
   setAlbum: vi.fn(),

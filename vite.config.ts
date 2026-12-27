@@ -58,6 +58,12 @@ export default defineConfig(({ mode }) => ({
   },
   resolve: {
     alias: [
+      { find: "@main/utils/config", replacement: resolve(__dirname, "src/mobile/shims/config.ts") },
+      { find: "node:os", replacement: resolve(__dirname, "src/mobile/shims/os.ts") },
+      {
+        find: /^\.\/(?:core\/)?webClient$/,
+        replacement: resolve(__dirname, "src/mobile/shims/webClient.ts"),
+      },
       { find: "/fonts", replacement: resolve(__dirname, "public/fonts") },
       {
         find: "@main/database/sessions",
@@ -91,6 +97,8 @@ export default defineConfig(({ mode }) => ({
       enforce: "pre",
       resolveId(source, importer) {
         if (!androidBundle) return;
+        if (source === "./categories/siri" && importer?.endsWith("/src/settings/schema.ts"))
+          return "virtual:android-no-siri";
         if (source === "./update" && importer?.endsWith("/src/mobile/api.ts"))
           return resolve(__dirname, "src/mobile/androidUpdate.ts");
         if (/(^|\/)lyricPip(?:\.ts)?$/.test(source))
@@ -101,6 +109,9 @@ export default defineConfig(({ mode }) => ({
           )
         )
           return resolve(__dirname, "src/mobile/android/EmptyComponent.vue");
+      },
+      load(id) {
+        if (id === "virtual:android-no-siri") return "export default undefined;";
       },
       generateBundle(_options, bundle) {
         if (!androidBundle) return;
@@ -145,7 +156,9 @@ export default defineConfig(({ mode }) => ({
         handler(html) {
           if (mode !== "mobile") return html;
           return html
-            .replace("/src/entry.ts", "/src/mobile-entry.ts")
+            .replace("/src/bootstrap.ts", "/src/mobile-entry.ts")
+            .replace('<div id="app-loading">', '<div id="app-loading" class="started">')
+            .replace('<div id="app" inert aria-hidden="true">', '<div id="app">')
             .replace(
               'type="image/icon" href="/icons/favicon.ico"',
               'type="image/png" href="/icons/favicon.png"',

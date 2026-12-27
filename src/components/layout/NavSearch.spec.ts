@@ -1,7 +1,7 @@
 import { shallowMount, flushPromises } from "@vue/test-utils";
 import { reactive } from "vue";
 import { beforeEach, expect, it, vi } from "vitest";
-import NavSearch from "./NavSearch.vue";
+import NavSearch from "./MobileNavSearch.vue";
 
 const mocks = vi.hoisted(() => ({
   history: vi.fn(),

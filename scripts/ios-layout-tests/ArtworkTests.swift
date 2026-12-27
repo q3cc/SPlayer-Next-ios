@@ -30,7 +30,10 @@ final class ArtworkTests: XCTestCase {
       reader.add(output)
       XCTAssertTrue(reader.startReading())
       var frames = 0
-      while output.copyNextSampleBuffer() != nil { frames += 1 }
+      // AVFoundation 还会返回不含视频样本的标记缓冲区，只统计实际编码帧
+      while let sample = output.copyNextSampleBuffer() {
+        frames += CMSampleBufferGetNumSamples(sample)
+      }
       XCTAssertEqual(reader.status, .completed)
       XCTAssertEqual(frames, 2)
     }

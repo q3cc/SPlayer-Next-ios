@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
 vi.mock("@/utils/config", () => ({ isMobile: true, isIOS: true }));
+vi.mock("@/core/player", () => ({ getActiveDeviceId: vi.fn() }));
+vi.mock("@/stores/status", () => ({ useStatusStore: vi.fn() }));
+vi.mock("@/components/settings/custom/AutoMixComponents.vue", () => ({ default: {} }));
+vi.mock("@/components/settings/custom/VocalSeparationModel.vue", () => ({ default: {} }));
 vi.mock("@/stores/settings", () => ({ useSettingsStore: vi.fn() }));
 vi.mock("@/composables/useToast", () => ({ toast: {} }));
 vi.mock("@/i18n", () => ({ default: {} }));

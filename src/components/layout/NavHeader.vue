@@ -85,10 +85,11 @@ const onMenuSelect = (key: string): void => {
       >
         <template #icon><IconLucideChevronRight /></template>
       </SButton>
-      <NavSearch />
+      <MobileNavSearch v-if="isMobile" />
+      <NavSearch v-else />
       <SButton
         v-if="update.hasUpdate"
-        class="app-no-drag shrink-0"
+        class="app-no-drag shrink-0 lt-md:hidden"
         variant="tertiary"
         circle
         :size="40"

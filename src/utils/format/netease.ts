@@ -1,7 +1,9 @@
 import type { Album, Artist, AudioQuality, Playlist, Track } from "@shared/types/player";
 import type { UserSubcount } from "@/types/user";
-import type { NeteaseSong } from "@/types/netease";
-import { neteaseCdnUrl } from "@shared/utils/neteaseCdnUrl";
+import type { NeteaseSong } from "@shared/types/platform/netease";
+
+/** NCM mark 位标识中的脏标（1 << 20） */
+const NETEASE_EXPLICIT_MARK = 1 << 20;
 
 interface NeteaseError {
   code?: number;
@@ -10,7 +12,7 @@ interface NeteaseError {
 }
 
 /**
- * 校验网易云接口响应
+ * 校验 NCM 接口响应
  * code !== 200 时抛 Error，message 取自 body.message / body.msg
  */
 export const ensureOk = <T>(body: T): T => {
@@ -28,9 +30,8 @@ export const ensureOk = <T>(body: T): T => {
  */
 export const withPicSize = (url: string | undefined, size = 300): string | undefined => {
   if (!url) return undefined;
-  const secureUrl = neteaseCdnUrl(url);
-  if (secureUrl.includes("?param=")) return secureUrl;
-  return `${secureUrl}?param=${size}y${size}`;
+  if (url.includes("?param=")) return url;
+  return `${url}?param=${size}y${size}`;
 };
 
 /**
@@ -71,8 +72,31 @@ const pickQuality = (song: NeteaseSong): AudioQuality | undefined => {
 };
 
 /**
- *  song → 应用层 Track
+ * 解析碟片字段，接口可能返回 "01"、"CD2" 或 "1 碟片名称"
+ * @param cd - 原始 cd 字段
+ * @returns 碟号与碟片名称
+ */
+const parseDisc = (cd: string | undefined): Pick<Track, "disc" | "discTitle"> => {
+  const match = cd?.trim().match(/^(?:cd|disc)?\s*(\d+)\s*(.*)$/i);
+  if (!match) return {};
+  return { disc: Number(match[1]) || undefined, discTitle: match[2] || undefined };
+};
+
+/**
+ * 解析毫秒时间戳对应的发行年份
+ * @param publishTime - 发行时间（Unix ms）
+ * @returns 有效年份，缺失或无效时返回 undefined
+ */
+const parsePublishYear = (publishTime: number | undefined): number | undefined => {
+  if (!publishTime || !Number.isFinite(publishTime)) return undefined;
+  const year = new Date(publishTime).getFullYear();
+  return year >= 1800 && year <= 9999 ? year : undefined;
+};
+
+/**
+ * song → 应用层 Track
  * @param song - 原始 song 对象
+ * @returns 统一 Track 对象
  */
 export const songToTrack = (song: NeteaseSong): Track => {
   // 兼容旧字段
@@ -82,18 +106,26 @@ export const songToTrack = (song: NeteaseSong): Track => {
   const cover = withPicSize(album?.picUrl);
   const coverOriginal = withPicSize(album?.picUrl, 1024);
   const comment = aliasList?.find((s) => s?.trim()) ?? undefined;
+  const year = parsePublishYear(song.publishTime ?? album?.publishTime);
+  const track = song.no && song.no > 0 ? song.no : undefined;
   return {
     id: String(song.id),
     source: "netease",
     title: song.name,
     comment,
-    artists: ar.map((artist) => ({ id: String(artist.id), name: artist.name })),
-    album: album ? { id: String(album.id), name: album.name, cover } : undefined,
+    artists: ar
+      .filter((artist) => artist.name?.trim())
+      .map((artist) => ({ id: String(artist.id), name: artist.name.trim() })),
+    album: album ? { id: String(album.id), name: album.name, cover, year } : undefined,
+    ...parseDisc(song.cd),
+    track,
+    year,
     duration: song.dt ?? song.duration ?? 0,
     cover,
     coverOriginal,
     quality: pickQuality(song),
     fee: song.fee,
+    explicit: song.mark != null && (song.mark & NETEASE_EXPLICIT_MARK) !== 0 ? true : undefined,
     cloud: song.pc != null ? true : undefined,
   };
 };

@@ -1,7 +1,7 @@
 import { mount } from "@vue/test-utils";
 import { defineComponent, nextTick, ref } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
-import { useImmersiveMode } from "./useImmersiveMode";
+import { useMobileImmersiveMode } from "./useMobileImmersiveMode";
 
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: () => ({ player: { autoImmersive: false } }),
@@ -12,11 +12,11 @@ afterEach(() => vi.useRealTimers());
 it("展开五秒自动隐藏，操作恢复，拖动期间不隐藏，收起清理计时", async () => {
   vi.useFakeTimers();
   const expanded = ref(false);
-  let controls!: ReturnType<typeof useImmersiveMode>;
+  let controls!: ReturnType<typeof useMobileImmersiveMode>;
   const wrapper = mount(
     defineComponent({
       setup() {
-        controls = useImmersiveMode(expanded);
+        controls = useMobileImmersiveMode(expanded);
         return () => null;
       },
     }),

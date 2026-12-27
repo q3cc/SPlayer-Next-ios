@@ -1,3 +1,5 @@
+import { requiredPluginGrant } from "@shared/utils/pluginHost";
+import { pluginSearchSchema, normalizePluginSearch } from "@shared/utils/pluginSearch";
 import localforage from "localforage";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readTextFile } from "@tauri-apps/plugin-fs";
@@ -19,6 +21,7 @@ import type {
   PlaybackEventKind,
   PluginAction,
   PluginInfo,
+  PluginGrant,
   PluginsApi,
   PluginMatchLyricArgs,
   PluginRegistration,
@@ -66,6 +69,18 @@ let playbackSnapshotProvider: (() => Promise<NowPlayingSnapshot>) | undefined;
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+/** 只有插件已声明且用户未关闭的权限才能使用 */
+const canUse = (info: PluginInfo, grant: PluginGrant): boolean =>
+  info.manifest.grant.includes(grant) && info.permissions?.[grant] !== false;
+
+/** 加载用户针对当前插件的授权 */
+const loadPermissions = (info: PluginInfo): void => {
+  const saved = store.get("plugins.permissions")?.[info.manifest.id];
+  info.permissions = Object.fromEntries(
+    info.manifest.grant.map((grant) => [grant, saved?.[grant] ?? true]),
+  );
+};
+
 const announce = (info: PluginInfo): void =>
   listeners.forEach((listener) => listener(structuredClone(info)));
 
@@ -83,6 +98,7 @@ const stop = (id: string, error = new Error("插件已停止")): void => {
   runtime.pending.clear();
 };
 
+/** 校验插件当前授权，异步操作返回时再次验证，避免已撤销的授权继续生效 */
 const hostCall = async (
   info: PluginInfo,
   runtime: Runtime,
@@ -91,9 +107,17 @@ const hostCall = async (
   const { method, args, callId } = message;
   const id = info.manifest.id;
   try {
+    const grant = requiredPluginGrant(method);
+    /** 调用前和回传数据前都检查当前用户授权 */
+    const checkPermission = (): void => {
+      if (runtimes.get(id) !== runtime) throw new Error("插件已停止");
+      if (grant && !canUse(info, grant)) {
+        throw new Error(grant === "network" ? "插件缺少联网权限" : "插件缺少权限：" + grant);
+      }
+    };
+    checkPermission();
     let result: unknown;
     if (method === "request") {
-      if (!info.manifest.grant.includes("network")) throw new Error("插件未声明联网权限");
       if (runtime.requests.size >= 16) throw new Error("插件请求过多");
       const controller = new AbortController();
       const options = (args[1] ?? {}) as HostRequestOptions;
@@ -140,15 +164,12 @@ const hostCall = async (
           throw new Error("插件数据总量超过大小限制");
         await data.setItem(key, args[1]);
       }
-    } else if (method.startsWith("player.")) {
-      if (!info.manifest.grant.includes("control")) throw new Error("插件未声明播放控制权限");
-      const { mobilePlayer } = await import("../player");
-      if (method === "player.getPosition")
-        result = (await mobilePlayer.getStatus()).data?.position ?? 0;
-      else if (method === "player.seek") await mobilePlayer.seek(Number(args[0]));
-      else if (method === "player.setVolume") await mobilePlayer.setVolume(Number(args[0]));
-      else mobilePlayer.dispatch(method.slice(7) as "play" | "pause" | "next" | "prev");
-    } else throw new Error("未知插件操作");
+    } else {
+      const { callMobileHost } = await import("./host");
+      checkPermission();
+      result = await callMobileHost(method, args, info.manifest.name);
+    }
+    checkPermission();
     if (runtimes.get(id) === runtime)
       runtime.worker.postMessage({
         kind: "hostResult",
@@ -311,6 +332,7 @@ const initialize = (): Promise<void> => {
       const persistedSettings = store.get(`plugins.perPlugin.${id}` as never) as
         Record<string, unknown> | undefined;
       if (persistedSettings) saved.info.settingsValues = persistedSettings;
+      loadPermissions(saved.info);
       records.set(id, saved.info);
       saved.info.status = { state: saved.info.enabled ? "unloaded" : "disabled" };
       if (saved.info.enabled) start(saved.info, saved.source);
@@ -390,6 +412,7 @@ export const installMobilePlugin = async (
       status: { state: "unloaded" },
       settingsValues: previous?.settingsValues ?? {},
     };
+    loadPermissions(info);
     await storage.setItem(manifest.id, { info, source } satisfies SavedPlugin);
     const enabledMap = { ...store.get("plugins.enabled"), [manifest.id]: info.enabled };
     store.set("plugins.enabled", enabledMap);
@@ -479,6 +502,9 @@ export const mobilePlugins: PluginsApi = {
       store.set("plugins.enabled", enabledMap);
       const perPlugin = { ...store.get("plugins.perPlugin") };
       delete perPlugin[id];
+      const permissions = { ...store.get("plugins.permissions") };
+      delete permissions[id];
+      store.set("plugins.permissions", permissions);
       store.set("plugins.perPlugin", perPlugin);
       stop(id);
       records.delete(id);
@@ -588,8 +614,8 @@ export const mobilePlugins: PluginsApi = {
   invokeMenu: async ({ pluginId, menuId, track }) => {
     try {
       await initialize();
-      if (!records.get(pluginId)?.manifest.grant.includes("ui"))
-        throw new Error("插件未声明菜单权限");
+      const info = records.get(pluginId);
+      if (!info || !canUse(info, "ui")) throw new Error("插件未声明菜单权限");
       return { ok: true, ...(await call(pluginId, "menuClick", { menuId, track })) };
     } catch (error) {
       return { ok: false, error: errorText(error) };
@@ -632,6 +658,67 @@ export const mobilePlugins: PluginsApi = {
     } catch (error) {
       return { ok: false, error: errorText(error) };
     }
+  },
+  setPermission: async (id, grant, enabled) => {
+    await initialize();
+    const info = records.get(id);
+    if (!info?.manifest.grant.includes(grant) || typeof enabled !== "boolean")
+      throw new Error("插件没有声明该权限");
+    const permissions = store.get("plugins.permissions") ?? {};
+    store.set("plugins.permissions", {
+      ...permissions,
+      [id]: { ...permissions[id], [grant]: enabled },
+    });
+    loadPermissions(info);
+    if (!enabled && grant === "network")
+      runtimes.get(id)?.requests.forEach((controller) => controller.abort());
+    announce(info);
+  },
+  installFromMarket: async (id, version) => {
+    try {
+      const result = await mobilePlugins.market();
+      if (!result.ok) throw new Error(result.error || "未能获取插件列表");
+      const matches = result.plugins.filter((entry) => entry.id.toLowerCase() === id.toLowerCase());
+      const entry = matches[0];
+      if (
+        matches.length !== 1 ||
+        !/^[a-z0-9][a-z0-9._-]*$/i.test(entry.id) ||
+        entry.version !== version ||
+        entry.updateUrl !==
+          "https://raw.githubusercontent.com/SPlayer-Dev/plugins/main/plugins/" + entry.id + ".js"
+      )
+        throw new Error("插件市场条目已变更，请刷新后重试");
+      const raw = await fetchPluginScript(entry.updateUrl, "error");
+      const { manifest } = parsePluginScript(raw);
+      if (manifest.id !== entry.id.toLowerCase() || manifest.version !== entry.version)
+        throw new Error("插件文件与市场条目不匹配");
+      return await installMobilePlugin(raw, manifest.id);
+    } catch (error) {
+      return { ok: false, error: errorText(error) };
+    }
+  },
+  search: async (args) => {
+    await initialize();
+    const query = pluginSearchSchema.parse(args);
+    const { pluginId, source, keyword, page, limit } = query;
+    const info = records.get(pluginId);
+    if (
+      !info?.enabled ||
+      info.status.state !== "ready" ||
+      !info.status.sources[source]?.actions.includes("musicSearch")
+    )
+      throw new Error("插件搜索源不可用");
+    const runtime = runtimes.get(pluginId);
+    const result = await call(pluginId, "musicSearch", { source, keyword, page, limit });
+    if (
+      !runtime ||
+      runtime !== runtimes.get(pluginId) ||
+      !info.enabled ||
+      info.status.state !== "ready" ||
+      !info.status.sources[source]?.actions.includes("musicSearch")
+    )
+      throw new Error("插件搜索已取消");
+    return normalizePluginSearch(query, result);
   },
   market: async () => {
     try {

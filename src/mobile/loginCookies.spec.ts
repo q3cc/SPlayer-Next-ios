@@ -1,3 +1,7 @@
+vi.mock("@main/apis/netease/core/webClient", () => ({
+  resetWebClientSession: vi.fn(),
+  requestWithWebClient: vi.fn(),
+}));
 import { describe, expect, it, vi } from "vitest";
 import { createRequest } from "../../electron/main/apis/netease/core/request";
 import loginQrCheck from "../../electron/main/apis/netease/modules/login_qr_check";

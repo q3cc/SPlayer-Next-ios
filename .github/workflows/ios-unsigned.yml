@@ -66,10 +66,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.5.2
-          run_install: false
+        uses: pnpm/action-setup@v6
 
       - name: Select Xcode 26 for system artwork
         run: |
@@ -79,9 +76,9 @@ jobs:
           xcodebuild -version
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: 22.19.0
+          node-version: 24
           cache: pnpm
 
       - name: Setup Rust

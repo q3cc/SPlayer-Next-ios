@@ -85,14 +85,16 @@ vi.mock("../Lyrics/AMLLLyrics.vue", () => ({
     },
   },
 }));
-vi.mock("../FullPlayer/PlayerBackground.vue", () => ({
+vi.mock("../FullPlayer/MobilePlayerBackground.vue", () => ({
   default: {
     name: "BackgroundRender",
     props: ["active", "reducedMotion"],
     template: "<div data-background />",
   },
 }));
-vi.mock("../FullPlayer/PlayerCover.vue", () => ({ default: { template: "<div data-cover />" } }));
+vi.mock("../FullPlayer/MobilePlayerCover.vue", () => ({
+  default: { template: "<div data-cover />" },
+}));
 vi.mock("../AirPlayControl.vue", () => ({ default: { template: "<div data-airplay />" } }));
 vi.mock("./PlayingNext.vue", () => ({ default: { template: "<div data-queue />" } }));
 vi.mock("@/components/modals/PlaylistPickerDialog.vue", () => ({

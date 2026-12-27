@@ -51,6 +51,6 @@ describe("移动端匿名会话加密与 Node 服务端互通", () => {
     expect(plaintext.toString()).toBe(
       `${Buffer.from("0123456789abcdef").toString("base64")}|android|server-key`,
     );
-    expect(Buffer.from(encrypted.B, "base64").length).toBeGreaterThan(0);
+    expect(Buffer.from(encrypted.C, "base64").length).toBeGreaterThan(0);
   });
 });

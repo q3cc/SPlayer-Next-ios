@@ -1,3 +1,4 @@
+vi.mock("@/stores/settings", () => ({ useSettingsStore: () => ({}) }));
 import { flushPromises, shallowMount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,8 +18,6 @@ beforeEach(() => {
   setActivePinia(createPinia());
   store = useLibraryStore();
   store.initialized = true;
-  vi.spyOn(store, "subscribeScanProgress").mockImplementation(() => {});
-  vi.spyOn(store, "unsubscribeScanProgress").mockImplementation(() => {});
   vi.spyOn(store, "startScan").mockResolvedValue();
   wrapper = shallowMount(Library, {
     global: {

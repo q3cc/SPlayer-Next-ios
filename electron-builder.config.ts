@@ -1,5 +1,6 @@
 import type { Configuration } from "electron-builder";
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { SUPPORTED_AUDIO_EXTENSIONS } from "./shared/utils/audioFile";
 
 /** 音频后缀注册为文件关联 */
@@ -13,16 +14,13 @@ const fileAssociations = [...SUPPORTED_AUDIO_EXTENSIONS].map((extension) => {
 });
 
 const packageVersion = JSON.parse(readFileSync("package.json", "utf8")).version as string;
-const prereleaseChannel = /-(alpha|beta|nightly)(?:\.|$)/.exec(packageVersion)?.[1];
-const inferredUpdateChannel = prereleaseChannel ?? "latest";
+const prereleaseChannel = /-(beta|nightly|dev)(?:\.|$)/.exec(packageVersion)?.[1];
+// dev 构建只作为 Actions 产物，走 Nightly 通道更新
+const inferredUpdateChannel =
+  prereleaseChannel === "dev" ? "nightly" : (prereleaseChannel ?? "latest");
 const updateChannel = process.env.UPDATE_CHANNEL ?? inferredUpdateChannel;
 
-if (
-  updateChannel !== "latest" &&
-  updateChannel !== "beta" &&
-  updateChannel !== "alpha" &&
-  updateChannel !== "nightly"
-) {
+if (updateChannel !== "latest" && updateChannel !== "beta" && updateChannel !== "nightly") {
   throw new Error(`不支持的更新通道: ${updateChannel}`);
 }
 if (packageVersion.includes("-") && !prereleaseChannel) {
@@ -39,11 +37,14 @@ const config: Configuration = {
   directories: { buildResources: "public" },
   fileAssociations,
   afterPack: "./scripts/after-pack.ts",
+  afterAllArtifactBuild: "./scripts/after-all-artifact-build.ts",
   compression: "maximum",
   generateUpdatesFilesForAllChannels: true,
   files: [
     "public/**",
-    "out/**",
+    "out/main/**",
+    "out/preload/**",
+    "out/renderer/**",
     "!**/.vscode/*",
     "!src/**",
     "!native/**",
@@ -66,9 +67,14 @@ const config: Configuration = {
   asarUnpack: ["public/**"],
   extraResources: [
     {
+      from: path.resolve(process.env.CARGO_TARGET_DIR ?? "target", "release"),
+      to: "native",
+      filter: [process.platform === "win32" ? "vocal-worker.exe" : "vocal-worker"],
+    },
+    {
       from: "native/audio-engine",
       to: "native",
-      filter: ["*.node"],
+      filter: ["audio-engine.node"],
     },
     {
       from: "native/audio-capture",
@@ -110,16 +116,21 @@ const config: Configuration = {
   win: {
     executableName: "SPlayer-Next",
     icon: "public/icons/logo.ico",
-    artifactName: "${productName}-${version}-${arch}.${ext}",
+    artifactName: "${productName}-${version}-${arch}-portable.${ext}",
     forceCodeSigning: false,
-    target: ["nsis", "portable"],
+    target: ["nsis", "zip"],
     protocols: [{ name: "Orpheus Protocol", schemes: ["orpheus"] }],
   },
   nsis: {
     oneClick: false,
     guid: "top.imsyy.splayer-next",
-    installerIcon: "public/icons/favicon.ico",
-    uninstallerIcon: "public/icons/favicon.ico",
+    installerIcon: "public/icons/logo.ico",
+    uninstallerIcon: "public/icons/logo.ico",
+    installerHeader: "build/installer/header.bmp",
+    installerSidebar: "build/installer/sidebar.bmp",
+    uninstallerSidebar: "build/installer/sidebar.bmp",
+    include: "build/installer/installer.nsh",
+    installerLanguages: ["en_US", "zh_CN"],
     artifactName: "${productName}-${version}-${arch}-setup.${ext}",
     shortcutName: "SPlayer Next",
     uninstallDisplayName: "SPlayer Next",
@@ -127,9 +138,6 @@ const config: Configuration = {
     allowElevation: true,
     allowToChangeInstallationDirectory: true,
     license: "build/license.txt",
-  },
-  portable: {
-    artifactName: "${productName}-${version}-${arch}-portable.${ext}",
   },
   mac: {
     executableName: "SPlayer-Next",
@@ -141,9 +149,11 @@ const config: Configuration = {
     darkModeSupport: true,
     category: "public.app-category.music",
     entitlementsInherit: "public/entitlements.mac.plist",
+    extraResources: [{ from: "resources/mac", to: ".", filter: ["*.lproj/InfoPlist.strings"] }],
     extendInfo: {
       NSCameraUsageDescription: "Application requests access to the device's camera.",
-      NSMicrophoneUsageDescription: "Application requests access to the device's microphone.",
+      NSMicrophoneUsageDescription: "Use the microphone to identify music playing nearby.",
+      NSAudioCaptureUsageDescription: "Capture system audio to identify music playing on this Mac.",
       NSDocumentsFolderUsageDescription:
         "Application requests access to the user's Documents folder.",
       NSDownloadsFolderUsageDescription:
@@ -168,6 +178,23 @@ const config: Configuration = {
   appImage: {
     artifactName: "${name}-${version}-${arch}.${ext}",
   },
+  deb: {
+    depends: [
+      "libgtk-3-0",
+      "libnotify4",
+      "libnss3",
+      "libxss1",
+      "libxtst6",
+      "xdg-utils",
+      "libatspi2.0-0",
+      "libuuid1",
+      "libsecret-1-0",
+      "libpipewire-0.3-0t64 | libpipewire-0.3-0",
+    ],
+  },
+  rpm: {
+    fpm: ["--depends", "libpipewire-0.3.so.0()(64bit)"],
+  },
   pacman: {
     artifactName: "${name}-${version}-${arch}.${ext}",
     depends: [
@@ -179,6 +206,7 @@ const config: Configuration = {
       "xdg-utils",
       "at-spi2-core",
       "libsecret",
+      "libpipewire",
     ],
   },
   npmRebuild: false,

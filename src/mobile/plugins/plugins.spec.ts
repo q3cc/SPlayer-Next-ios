@@ -92,6 +92,7 @@ beforeEach(async () => {
   const { store } = await import("../shims/store");
   store.set("plugins.enabled", {});
   store.set("plugins.perPlugin", {});
+  store.set("plugins.permissions", {});
   TestWorker.instances = [];
   vi.stubGlobal("Worker", TestWorker);
 });
@@ -168,13 +169,80 @@ it("插件请求经过宿主并遵守网络权限", async () => {
   await installMobilePlugin(requesting);
   const args = { pluginId: "test.source", source: "wy", musicInfo: { songmid: "1" } };
   expect((await mobilePlugins.resolveUrl(args)).url).toBe("https://example.com/audio");
+  await mobilePlugins.setPermission("test.source", "network", false);
+  await expect(mobilePlugins.resolveUrl(args)).rejects.toThrow("联网权限");
+  expect(mocks.request).toHaveBeenCalledTimes(1);
+  await mobilePlugins.setPermission("test.source", "network", true);
+  expect((await mobilePlugins.resolveUrl(args)).url).toBe("https://example.com/audio");
   const control = requesting.replace(
     "@version 1.0.0",
     "@version 1.0.0\n * @type control\n * @apiLevel 2",
   );
   await installMobilePlugin(control);
   await expect(mobilePlugins.resolveUrl(args)).rejects.toThrow("联网权限");
-  expect(mocks.request).toHaveBeenCalledTimes(1);
+  expect(mocks.request).toHaveBeenCalledTimes(2);
+});
+
+it("插件搜索过滤重复和无效曲目，保留取流所需的来源信息", async () => {
+  const { installMobilePlugin, mobilePlugins } = await import("./index");
+  const searchable =
+    source.replace('["musicUrl"]', '["musicUrl", "musicSearch"]') +
+    `
+    splayer.on("musicSearch", ({ keyword }) => ({
+      list: [
+        { id: "42", name: keyword, singer: "示例", songmid: "abc" },
+        { id: "42", name: "重复项" },
+        { id: "", name: "无效项" },
+        { id: "43", name: " ", durationMs: -1 }
+      ],
+      total: 21
+    }));`;
+  await installMobilePlugin(searchable);
+  await vi.waitFor(async () => expect((await mobilePlugins.list())[0].status.state).toBe("ready"));
+  const result = await mobilePlugins.search({
+    pluginId: "test.source",
+    source: "wy",
+    keyword: "  测试  ",
+    page: 1,
+    limit: 20,
+  });
+  expect(result).toMatchObject({
+    items: [
+      {
+        id: "plugin:test.source:wy:42",
+        title: "测试",
+        source: "plugin",
+        plugin: { pluginId: "test.source", source: "wy", musicInfo: { id: "42", songmid: "abc" } },
+      },
+    ],
+    total: 21,
+    hasMore: true,
+  });
+});
+
+it("从市场安装前核对版本和脚本地址，下载时禁止重定向", async () => {
+  const { mobilePlugins } = await import("./index");
+  const entry = {
+    id: "test.source",
+    version: "1.0.0",
+    updateUrl: "https://raw.githubusercontent.com/SPlayer-Dev/plugins/main/plugins/test.source.js",
+  };
+  mocks.request
+    .mockResolvedValueOnce({
+      status: 200,
+      body: { plugins: [{ ...entry, updateUrl: "https://example.com/test.source.js" }] },
+    })
+    .mockResolvedValue({ status: 200, body: { plugins: [entry] } });
+  expect(await mobilePlugins.installFromMarket(entry.id, entry.version)).toMatchObject({
+    ok: false,
+  });
+  expect(await mobilePlugins.installFromMarket(entry.id, "0.9.0")).toMatchObject({ ok: false });
+  expect(mocks.fetchScript).not.toHaveBeenCalled();
+  mocks.fetchScript.mockResolvedValue(source);
+  expect(await mobilePlugins.installFromMarket(entry.id, entry.version)).toMatchObject({
+    ok: true,
+  });
+  expect(mocks.fetchScript).toHaveBeenCalledWith(entry.updateUrl, "error");
 });
 
 it("设置持久化且变更通知到脚本，更新保留设置并拒绝其他插件的文件", async () => {

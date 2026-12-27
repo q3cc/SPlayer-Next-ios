@@ -64,7 +64,7 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
     emit(
       positionOnly
         ? { type: "position", data: { position: value.position, duration: value.duration } }
-        : { type: "status", data: value },
+        : { type: "status", data: value, terminal: value.isFinished },
     );
   };
   const initialize = (): Promise<void> => {
@@ -94,7 +94,9 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
           ),
         );
         subscriptions.push(
-          await addPluginListener("native-audio", "ended", () => emit({ type: "ended" })),
+          await addPluginListener("native-audio", "ended", () =>
+            emit({ type: "ended", generation }),
+          ),
         );
         if (import.meta.env.VITE_MOBILE_TARGET !== "android" && !isAndroid)
           subscriptions.push(
@@ -105,7 +107,10 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
         subscriptions.push(
           await addPluginListener<{ message: string }>("native-audio", "error", (value) => {
             console.warn("[native-audio] 播放失败", value.message);
-            emit({ type: "sourceError" });
+            emit({
+              type: "sourceError",
+              data: { error: value.message, position: status.position, generation },
+            });
           }),
         );
         subscriptions.push(
@@ -206,10 +211,13 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
                 coverOriginal: downloadFileUrl(downloaded.coverPath),
               }
             : baseMeta;
-        if (import.meta.env.VITE_MOBILE_TARGET !== "android" && !isAndroid)
+        if (import.meta.env.VITE_MOBILE_TARGET !== "android" && !isAndroid) {
           await invoke("plugin:native-audio|siri", {
             request: JSON.stringify({ action: "interrupt" }),
           });
+          // 等待 Siri 交还播放控制期间，用户可能已切换到另一首歌
+          if (current !== generation) return { success: false, error: "已切换歌曲" };
+        }
         const value = await invoke<PlayerStatus>("plugin:native-audio|load", {
           source: downloaded ? downloadFileUrl(downloaded.audioPath) : playbackSource,
           autoPlay: options.autoPlay !== false,
@@ -219,6 +227,10 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
         cover = meta?.coverOriginal ?? meta?.cover ?? null;
         mobileMediaSession.setTrack(meta ?? null);
         update(value);
+        if (options.startPosition && options.startPosition > 0) {
+          const seek = await control("seek", options.startPosition);
+          if (!seek.success) console.warn("[native-audio] 恢复进度失败", seek.error);
+        }
         console.info("[native-audio] load-ready", { sourceType, duration: value.duration });
         const quality = options.meta?.quality ?? {
           sampleRate: 0,
@@ -259,6 +271,7 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
         return {
           success: true,
           data: {
+            generation: current,
             detail: {
               quality,
               downloaded: Boolean(downloaded),

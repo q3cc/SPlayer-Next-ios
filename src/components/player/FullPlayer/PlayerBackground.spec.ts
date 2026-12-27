@@ -1,7 +1,7 @@
 import { mount } from "@vue/test-utils";
 import { nextTick, reactive } from "vue";
 import { expect, it, vi } from "vitest";
-import PlayerBackground from "./PlayerBackground.vue";
+import PlayerBackground from "./MobilePlayerBackground.vue";
 
 const settings = reactive({
   player: {
@@ -24,7 +24,7 @@ vi.mock("@/stores/status", () => ({ useStatusStore: () => status }));
 vi.mock("@/stores/media", () => ({
   useMediaStore: () => media,
 }));
-vi.mock("./BackgroundRender.vue", () => ({
+vi.mock("./MobileBackgroundRender.vue", () => ({
   default: {
     name: "BackgroundRender",
     props: ["playing", "active", "fps", "flowSpeed", "renderScale", "enableBeat"],

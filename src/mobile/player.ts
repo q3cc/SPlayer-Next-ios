@@ -25,6 +25,7 @@ const audio = new Audio();
 audio.preload = "auto";
 audio.setAttribute("playsinline", "true");
 
+let generation = 0;
 let currentMeta: LoadOptions["meta"];
 let state: PlayerState = "idle";
 let fadeDuration = 0;
@@ -77,9 +78,18 @@ audio.addEventListener("timeupdate", () => {
 });
 audio.addEventListener("ended", () => {
   state = "stopped";
-  emit({ type: "ended" });
+  emit({ type: "ended", generation });
 });
-audio.addEventListener("error", () => emit({ type: "sourceError" }));
+audio.addEventListener("error", () =>
+  emit({
+    type: "sourceError",
+    data: {
+      error: audio.error?.message ?? "播放失败",
+      position: audio.currentTime * 1000,
+      generation,
+    },
+  }),
+);
 audio.addEventListener("ratechange", () => mobileLyricPip.sync(status()));
 audio.addEventListener("waiting", () => mobileLyricPip.sync({ ...status(), state: "paused" }));
 audio.addEventListener("playing", () => mobileLyricPip.sync(status()));
@@ -106,8 +116,7 @@ const installMediaSession = (): void => {
   action("nexttrack", () => emit({ type: "next" }));
   action("seekto", (details) => {
     if (details.seekTime == null) return;
-    audio.currentTime = details.seekTime;
-    emit({ type: "seek", data: { position: details.seekTime * 1000 } });
+    emit({ type: "seekTo", data: { position: details.seekTime * 1000 } });
   });
   action("seekbackward", (details) => {
     audio.currentTime = Math.max(0, audio.currentTime - (details.seekOffset ?? 10));
@@ -144,6 +153,7 @@ const load = async (
   source: string,
   options: LoadOptions = {},
 ): Promise<IpcResponse<LoadResult>> => {
+  const current = ++generation;
   try {
     state = "loading";
     currentMeta = options.meta;
@@ -152,6 +162,9 @@ const load = async (
     audio.src = resolveMobileAudioSource(source);
     audio.load();
     await waitUntilReady();
+    if (current !== generation) return { success: false, error: "已切换歌曲" };
+    if (options.startPosition && options.startPosition > 0)
+      audio.currentTime = options.startPosition / 1000;
     const metaDuration = currentMeta?.duration ?? 0;
     const duration = durationMs() || metaDuration;
     const codec = source.split("?")[0].split(".").pop()?.toUpperCase() ?? "Audio";
@@ -167,6 +180,7 @@ const load = async (
     return {
       success: true,
       data: {
+        generation: current,
         detail: { quality, externalLyrics: [] },
         mediaInfo: {
           title: currentMeta?.title,
@@ -179,6 +193,7 @@ const load = async (
       },
     };
   } catch (error) {
+    if (current !== generation) return { success: false, error: "已切换歌曲" };
     state = "idle";
     mobileMediaSession.setTrack(null);
     return { success: false, error: error instanceof Error ? error.message : String(error) };
@@ -210,6 +225,7 @@ const webPlayer: PlayerApi = {
     return ok();
   },
   stop: async () => {
+    generation++;
     audio.pause();
     audio.currentTime = 0;
     state = "stopped";
@@ -294,6 +310,14 @@ const webPlayer: PlayerApi = {
   getDefaultDeviceName: async () => ({ success: true, data: device.id }),
   setOutputDevice: async () => ok(),
   getSelectedDeviceName: async () => ({ success: true, data: device.id }),
+  // 移动端原生播放器仅支持单音轨，曲尾走普通切歌流程
+  prepareNext: async () => ({ ready: false }),
+  cancelPrepared: async () => {},
+  transitionPrepared: async () => ({ success: false, error: "移动端不支持交叉过渡" }),
+  getStreamInfo: async () => ({ success: false, error: "无音频输出信息" }),
+  syncQueueIndex: () => undefined,
+  respondQueue: () => undefined,
+  respondSeek: () => undefined,
   syncPlayMode: () => undefined,
   syncLikeState: () => undefined,
   dispatch: (type) => emit({ type } as PlayerEvent),

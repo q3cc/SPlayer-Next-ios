@@ -83,6 +83,7 @@ beforeEach(() => {
       player: {
         load: mocks.load,
         play: mocks.play,
+        pause: vi.fn().mockResolvedValue({ success: true }),
         stop: vi.fn().mockResolvedValue({ success: true }),
       },
     },
@@ -105,8 +106,14 @@ describe("冷启动恢复", () => {
     finish({ source: "https://example.test/song.mp3", provider: "official" });
     await restoring;
     expect(mocks.load).toHaveBeenCalledOnce();
-    expect(mocks.seek).toHaveBeenCalledWith(25000);
-    expect(mocks.play).toHaveBeenCalledOnce();
+    expect(mocks.load).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ startPosition: 25000 }),
+    );
+    expect(mocks.load).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ autoPlay: true }),
+    );
     expect(mocks.status.state).toBe("playing");
   });
 
@@ -136,7 +143,10 @@ describe("冷启动恢复", () => {
     expect(mocks.status.state).toBe("idle");
     await player.play();
     expect(mocks.load).toHaveBeenCalledTimes(2);
-    expect(mocks.seek).toHaveBeenCalledWith(25000);
+    expect(mocks.load).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ startPosition: 25000 }),
+    );
     expect(mocks.status.state).toBe("playing");
   });
 });

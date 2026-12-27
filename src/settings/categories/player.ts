@@ -1,7 +1,13 @@
-import type { SettingCategory, SettingItem, SettingSection } from "@/types/settings-schema";
+import { useSettingsStore } from "@/stores/settings";
+import type { SettingCategory } from "@/types/settings-schema";
 import DeviceSelector from "@/components/settings/custom/DeviceSelector.vue";
-import { isMobile } from "@/utils/config";
+import { isMobile, isWin } from "@/utils/config";
 import IconLucidePlay from "~icons/lucide/play";
+import { getActiveDeviceId } from "@/core/player";
+import { setDeviceVolume } from "@/services/deviceVolume";
+import { useStatusStore } from "@/stores/status";
+import AutoMixComponents from "@/components/settings/custom/AutoMixComponents.vue";
+import VocalSeparationModel from "@/components/settings/custom/VocalSeparationModel.vue";
 
 const playerCategory: SettingCategory = {
   id: "player",
@@ -47,20 +53,31 @@ const playerCategory: SettingCategory = {
           defaultValue: false,
           tag: { text: "Beta" },
         },
-        ...(isMobile
-          ? []
-          : ([
-              {
-                key: "searchPlayBehavior",
-                type: "select",
-                binding: { store: "settings", path: "player.searchPlayBehavior" },
-                options: [
-                  { value: "current", labelKey: "settings.searchPlayBehavior.current" },
-                  { value: "all", labelKey: "settings.searchPlayBehavior.all" },
-                ],
-                defaultValue: "current",
-              },
-            ] satisfies SettingItem[])),
+      ],
+    },
+    {
+      id: "playBehavior",
+      items: [
+        {
+          key: "searchPlayBehavior",
+          type: "select",
+          binding: { store: "settings", path: "player.searchPlayBehavior" },
+          options: [
+            { value: "current", labelKey: "settings.searchPlayBehavior.current" },
+            { value: "all", labelKey: "settings.searchPlayBehavior.all" },
+          ],
+          defaultValue: "current",
+        },
+        {
+          key: "songListPlayBehavior",
+          type: "select",
+          binding: { store: "settings", path: "player.songListPlayBehavior" },
+          options: [
+            { value: "current", labelKey: "settings.songListPlayBehavior.current" },
+            { value: "all", labelKey: "settings.songListPlayBehavior.all" },
+          ],
+          defaultValue: "current",
+        },
       ],
     },
     {
@@ -90,28 +107,121 @@ const playerCategory: SettingCategory = {
           type: "switch",
           binding: { store: "settings", path: "player.preloadNextTrack" },
           defaultValue: false,
+          confirm: {
+            when: (next) =>
+              Boolean(next) &&
+              (!useSettingsStore().system.cache.songCache.enabled ||
+                !useSettingsStore().system.cache.songCache.cacheStreaming),
+            titleKey: "settings.confirm.preloadCacheTitle",
+            contentKey: "settings.confirm.preloadCacheContent",
+            type: "warning",
+          },
+          action: async (enabled) => {
+            if (!enabled) {
+              useSettingsStore().player.transitionMode = "none";
+              return;
+            }
+            const settings = useSettingsStore();
+            await settings.setSystem("cache.songCache.enabled", true);
+            await settings.setSystem("cache.songCache.cacheStreaming", true);
+          },
         },
       ],
     },
     {
-      id: "scrobble",
+      id: "playbackTransition",
       tag: { text: "Beta" },
       items: [
         {
-          key: "neteaseScrobbleEnabled",
-          type: "switch",
-          binding: { store: "settings", path: "system.system.neteaseScrobbleEnabled" },
-          defaultValue: false,
+          key: "transitionMode",
+          type: "select",
+          binding: { store: "settings", path: "player.transitionMode" },
+          options: [
+            { value: "none", labelKey: "settings.transitionMode.none" },
+            { value: "crossfade", labelKey: "settings.transitionMode.crossfade" },
+            {
+              value: "automix",
+              labelKey: "settings.transitionMode.automix",
+            },
+          ],
+          defaultValue: "none",
+          confirm: {
+            when: (next) => next === "crossfade" || next === "automix",
+            titleKey: "settings.confirm.highResourceTitle",
+            contentKey: "settings.confirm.transitionHighResourceContent",
+            type: "warning",
+          },
+          action: async (mode) => {
+            if (mode === "none") return;
+            const settings = useSettingsStore();
+            settings.player.preloadNextTrack = true;
+            if (!settings.system.cache.songCache.enabled) {
+              await settings.setSystem("cache.songCache.enabled", true);
+            }
+            if (!settings.system.cache.songCache.cacheStreaming) {
+              await settings.setSystem("cache.songCache.cacheStreaming", true);
+            }
+          },
           children: [
             {
-              key: "neteaseScrobbleMode",
+              key: "automixComponents",
+              type: "custom",
+              component: AutoMixComponents,
+              visible: () => useSettingsStore().player.transitionMode === "automix",
+            },
+            {
+              key: "automixCrossfadeFallback",
+              type: "switch",
+              binding: { store: "settings", path: "player.automixCrossfadeFallback" },
+              defaultValue: true,
+              visible: () => useSettingsStore().player.transitionMode === "automix",
+            },
+            {
+              key: "transitionPreference",
               type: "select",
-              binding: { store: "settings", path: "system.system.neteaseScrobbleMode" },
+              binding: { store: "settings", path: "player.transitionPreference" },
               options: [
-                { value: "legacy", labelKey: "settings.neteaseScrobbleMode.legacy" },
-                { value: "ncbl", labelKey: "settings.neteaseScrobbleMode.ncbl" },
+                { value: "conservative", labelKey: "settings.transitionPreference.conservative" },
+                { value: "standard", labelKey: "settings.transitionPreference.standard" },
+                { value: "eager", labelKey: "settings.transitionPreference.eager" },
               ],
-              defaultValue: "ncbl",
+              defaultValue: "standard",
+            },
+          ],
+          childrenCondition: () => useSettingsStore().player.transitionMode !== "none",
+        },
+      ],
+    },
+    {
+      id: "vocalBalance",
+      tag: { text: "Beta" },
+      items: [
+        {
+          key: "vocalSeparationEnabled",
+          type: "switch",
+          binding: { store: "settings", path: "system.system.vocalSeparationEnabled" },
+          defaultValue: false,
+          keywords: ["vocalBalance.vocals", "vocalBalance.backing"],
+          confirm: {
+            when: (next) => next === true,
+            titleKey: "settings.confirm.highResourceTitle",
+            contentKey: "settings.confirm.highResourceContent",
+            type: "warning",
+          },
+          hideChildren: true,
+          children: [
+            {
+              key: "vocalSeparationModel",
+              type: "custom",
+              component: VocalSeparationModel,
+              visible: () => useSettingsStore().system.system.vocalSeparationEnabled,
+            },
+            {
+              key: "keepVocalBalanceOnTrackChange",
+              type: "switch",
+              binding: { store: "settings", path: "system.system.keepVocalBalanceOnTrackChange" },
+              defaultValue: true,
+              visible: () => useSettingsStore().system.system.vocalSeparationEnabled,
             },
           ],
         },
@@ -148,29 +258,61 @@ const playerCategory: SettingCategory = {
       ],
     },
 
-    ...(isMobile
-      ? []
-      : ([
-          {
-            id: "device",
-            items: [
-              {
-                key: "outputDevice",
-                type: "custom",
-                component: DeviceSelector,
-              },
-              {
-                key: "pauseOnDeviceSwitch",
-                type: "switch",
-                binding: { store: "settings", path: "player.pauseOnDeviceSwitch" },
-                defaultValue: false,
-                action: (enabled) =>
-                  window.api.player.setPauseOnDeviceSwitch(Boolean(enabled)).then(() => {}),
-              },
-            ],
+    {
+      id: "device",
+      items: [
+        {
+          key: "outputDevice",
+          type: "custom",
+          component: DeviceSelector,
+        },
+        {
+          key: "rememberDeviceVolume",
+          type: "switch",
+          binding: { store: "settings", path: "player.rememberDeviceVolume" },
+          defaultValue: false,
+          action: (enabled) => {
+            if (enabled) {
+              const activeId = getActiveDeviceId();
+              if (activeId) setDeviceVolume(activeId, useStatusStore().volume);
+            }
           },
-        ] satisfies SettingSection[])),
+        },
+        {
+          key: "audioOutputMode",
+          type: "select",
+          binding: { store: "settings", path: "system.player.audioOutputMode" },
+          options: [
+            { value: "shared", labelKey: "settings.audioOutputMode.shared" },
+            { value: "exclusive", labelKey: "settings.audioOutputMode.exclusive" },
+          ],
+          defaultValue: "shared",
+          confirm: {
+            when: (next) => next === "exclusive",
+            titleKey: "settings.confirm.exclusiveModeTitle",
+            contentKey: "settings.confirm.exclusiveModeContent",
+            type: "warning",
+          },
+          visible: () => isWin,
+        },
+        {
+          key: "pauseOnDeviceSwitch",
+          type: "switch",
+          binding: { store: "settings", path: "player.pauseOnDeviceSwitch" },
+          defaultValue: false,
+          action: (enabled) =>
+            window.api.player.setPauseOnDeviceSwitch(Boolean(enabled)).then(() => {}),
+        },
+      ],
+    },
   ],
 };
+
+// 移动端由系统音频引擎接管输出，不提供桌面原生组件
+if (isMobile) {
+  playerCategory.sections = playerCategory.sections?.filter(
+    (section) => !["playbackTransition", "vocalBalance", "device"].includes(section.id),
+  );
+}
 
 export default playerCategory;

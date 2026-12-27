@@ -1,5 +1,5 @@
 /**
- * Netease API 渲染端
+ * NCM API 渲染端
  *
  * 用 Proxy 把所有接口代理到主进程：`netease.search({keywords})` 实际等于
  * `window.api.apis.call("netease", "search", {keywords})`
@@ -32,7 +32,7 @@ export class NeteaseApiError extends Error {
 }
 
 /**
- * 调用 Netease API，返回原始响应
+ * 调用 NCM API，返回原始响应
  * @param name 接口名
  * @param params 接口参数
  * @param options 调用行为
@@ -44,8 +44,13 @@ export const neteaseRaw = async (
   options?: NeteaseCallOptions,
 ): Promise<{ status: number; body: unknown }> => {
   const res: ApiCallResponse = await window.api.apis.call("netease", name, params);
-  if (!res.ok) {
-    const error = new NeteaseApiError(res.error, res.status, res.body);
+  const authFailure = isExplicitNeteaseAuthFailure({ status: res.status, body: res.body });
+  if (!res.ok || authFailure) {
+    const error = new NeteaseApiError(
+      !res.ok ? res.error : "NCM登录状态已失效",
+      res.status,
+      res.body,
+    );
     if (
       options?.notifyAuthFailure !== false &&
       name !== "login_status" &&
@@ -59,7 +64,7 @@ export const neteaseRaw = async (
 };
 
 /**
- * 调用 Netease API，只返回 body
+ * 调用 NCM API，只返回 body
  * @param name 接口名
  * @param params 接口参数
  * @param options 调用行为

@@ -1,4 +1,4 @@
-import { LyricPlayer } from "@applemusic-like-lyrics/core";
+import { LyricPlayer } from "amll-mobile";
 
 const SCROLL_RESUME_DELAY_MS = 5000;
 

@@ -1,10 +1,10 @@
 <script setup lang="ts">
+import { useSettingsStore } from "@/stores/settings";
 import { useMediaStore } from "@/stores/media";
 import { useThemeStore } from "@/stores/theme";
 import { useCopyText } from "@/composables/useCopyText";
 import { toast } from "@/composables/useToast";
 import { createLyricPoster } from "@/utils/lyric/poster";
-import { getLineRomaji, getLineText } from "@shared/utils/lyrics";
 
 const props = defineProps<{ open: boolean }>();
 
@@ -13,6 +13,7 @@ const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const { t } = useI18n();
 const media = useMediaStore();
 const theme = useThemeStore();
+const settings = useSettingsStore();
 const { copy } = useCopyText();
 
 /** 复制内容过滤项 */
@@ -30,9 +31,10 @@ const displayLyrics = computed(() =>
     .filter((line) => !line.isBG)
     .map((line, index) => ({
       index,
-      text: getLineText(line),
+      language: line.language,
+      text: line.words.map((word) => word.word).join(""),
       translation: line.translatedLyric || "",
-      romaji: getLineRomaji(line),
+      romaji: line.romanLyric || line.words.map((word) => word.romanWord ?? "").join(""),
       duet: line.isDuet,
     })),
 );
@@ -131,18 +133,31 @@ const handleExport = async (): Promise<void> => {
         .filter((line) => pickedSet.value.has(line.index))
         .map((line) => ({
           text: line.text,
+          language: line.language,
           translation: showTranslation.value && line.translation ? line.translation : undefined,
           romaji: showRomaji.value && line.romaji ? line.romaji : undefined,
           duet: line.duet,
         })),
       fallbackColor: theme.coverColor,
+      fonts: {
+        global: settings.appearance.fontFamily,
+        lyric: settings.lyric.fontFamily,
+        chinese: settings.lyric.fontFamilyChinese,
+        japanese: settings.lyric.fontFamilyJapanese,
+        korean: settings.lyric.fontFamilyKorean,
+        latin: settings.lyric.fontFamilyLatin,
+      },
     });
     const artist = track.artists.map((item) => item.name).join(", ");
     const suffixName = t("player.copyLyric.fileSuffix");
     const fileName = `${track.title} - ${artist} - ${suffixName}.png`.replace(/[\\/:*?"<>|]/g, " ");
-    const res = await window.api.system.saveFile(await blob.arrayBuffer(), fileName);
-    if (res.success && res.path) toast.success(t("player.copyLyric.saved"));
-    else if (!res.success) toast.error(t("player.copyLyric.exportFailed"));
+    const res = await window.api.system.saveFile(
+      await blob.arrayBuffer(),
+      fileName,
+      t("player.copyLyric.saveDialogTitle"),
+    );
+    if (res.success) toast.success(t("player.copyLyric.saved"));
+    else if (!res.canceled) toast.error(t("player.copyLyric.exportFailed"));
   } catch {
     toast.error(t("player.copyLyric.exportFailed"));
   } finally {

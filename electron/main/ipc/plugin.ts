@@ -8,16 +8,29 @@
  */
 
 import { ipcMain, dialog } from "electron";
-import type { PluginInfo } from "@shared/types/plugin";
+import type { PluginInfo, PluginGrant, PluginSearchArgs } from "@shared/types/plugin";
 import { pluginRegistry } from "@main/plugins/registry";
 import { resolveUrl, invokeMenu } from "@main/plugins/router";
-import { matchLyric, matchCover, matchComment } from "@main/plugins/metadata";
+import { matchLyric, matchCover } from "@main/plugins/metadata";
+import { searchPluginTracks } from "@main/plugins/search";
 import { fetchScript, fetchMarket } from "@main/plugins/net";
 import { broadcast } from "@main/utils/broadcast";
 import { coreLog } from "@main/utils/logger";
 
+/**
+ * 注册插件管理、搜索与音源调用的进程通信处理器
+ */
 export const registerPluginIpc = (): void => {
-  ipcMain.handle("plugin:list", (): PluginInfo[] => pluginRegistry.listInfo());
+  ipcMain.handle(
+    "plugin:setPermission",
+    async (_event, id: string, grant: PluginGrant, enabled: boolean) => {
+      await pluginRegistry.setPermission(id, grant, enabled);
+    },
+  );
+  ipcMain.handle("plugin:list", async (_event, waitForPluginId?: string): Promise<PluginInfo[]> => {
+    if (waitForPluginId) await pluginRegistry.getRuntime(waitForPluginId)?.initialLoad;
+    return pluginRegistry.listInfo();
+  });
 
   ipcMain.handle("plugin:install", async (_evt, filePath: string) => {
     try {
@@ -78,6 +91,17 @@ export const registerPluginIpc = (): void => {
     }
   });
 
+  // 市场安装只接受标识和版本，下载地址由主进程根据官方索引确定
+  ipcMain.handle("plugin:installFromMarket", async (_evt, id: string, version: string) => {
+    try {
+      const info = await pluginRegistry.installFromMarket(id, version);
+      return { ok: true, id: info.manifest.id };
+    } catch (err) {
+      coreLog.warn("[plugin] installFromMarket failed:", err);
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   ipcMain.handle("plugin:uninstall", async (_evt, id: string) => {
     try {
       await pluginRegistry.uninstall(id);
@@ -98,7 +122,7 @@ export const registerPluginIpc = (): void => {
     await pluginRegistry.setSetting(id, key, value);
   });
 
-  // 手动检查更新：拉 @updateUrl(raw .js) 读其 @version 与本地比对，有新版则置 updateInfo
+  // 手动检查所属渠道的更新
   ipcMain.handle("plugin:checkUpdate", async (_evt, id: string) => {
     try {
       return await pluginRegistry.checkUpdate(id);
@@ -112,23 +136,21 @@ export const registerPluginIpc = (): void => {
     }
   });
 
-  // 一键更新：拉取 updateUrl(raw .js) 原地覆盖；失败回退到手动打开下载页
+  // 应用已检查的更新；市场来源和手动来源分别处理
   ipcMain.handle("plugin:applyUpdate", async (_evt, id: string) => {
-    const updateUrl = pluginRegistry.getUpdateUrl(id);
-    if (!updateUrl) return { ok: false, error: "PLUGIN_NO_UPDATE_URL" };
     try {
-      const source = await fetchScript(updateUrl);
-      const plugin = await pluginRegistry.applyUpdateFromSource(id, source);
+      const plugin = await pluginRegistry.applyUpdate(id);
       return { ok: true, plugin };
     } catch (err) {
       coreLog.warn("[plugin] applyUpdate failed:", err);
       return {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
-        fallbackUrl: updateUrl,
       };
     }
   });
+
+  ipcMain.handle("plugin:search", (_event, args: PluginSearchArgs) => searchPluginTracks(args));
 
   ipcMain.handle("plugin:resolveUrl", async (_evt, args) => {
     return resolveUrl(args);
@@ -153,11 +175,6 @@ export const registerPluginIpc = (): void => {
   // 插件兜底匹配封面：曲目无封面时由渲染端逐个插件源调用
   ipcMain.handle("plugin:matchCover", async (_evt, args) => {
     const data = await matchCover(args);
-    return data ? { ok: true, data } : { ok: false };
-  });
-
-  ipcMain.handle("plugin:matchComment", async (_evt, args) => {
-    const data = await matchComment(args);
     return data ? { ok: true, data } : { ok: false };
   });
 

@@ -1,7 +1,7 @@
-import type { SettingCategory, SettingSection } from "@/types/settings-schema";
+import { isMobile } from "@/utils/config";
+import type { SettingCategory } from "@/types/settings-schema";
 import { useSettingsStore } from "@/stores/settings";
 import { useThemeStore } from "@/stores/theme";
-import { isMobile } from "@/utils/config";
 import FontConfig from "@/components/settings/custom/FontConfig.vue";
 import BackgroundImagePicker from "@/components/settings/custom/BackgroundImagePicker.vue";
 import SidebarCustomizeConfig from "@/components/settings/custom/SidebarCustomizeConfig.vue";
@@ -115,71 +115,94 @@ const appearanceCategory: SettingCategory = {
         },
       ],
     },
-    ...(isMobile
-      ? []
-      : ([
-          {
-            id: "font",
-            items: [
-              {
-                key: "fontConfig",
-                type: "custom",
-                component: FontConfig,
-              },
-            ],
-          },
-          {
-            id: "layout",
-            items: [
-              {
-                key: "layoutMode",
-                type: "select",
-                binding: { store: "settings", path: "appearance.layoutMode" },
-                options: [
-                  { value: "default", labelKey: "settings.layoutMode.default" },
-                  { value: "sidebar-full", labelKey: "settings.layoutMode.sidebarFull" },
-                  { value: "floating", labelKey: "settings.layoutMode.floating" },
-                ],
-                defaultValue: "default",
-              },
-              {
-                key: "routeTransition",
-                type: "select",
-                binding: { store: "settings", path: "appearance.routeTransition" },
-                options: [
-                  { value: "none", labelKey: "settings.routeTransition.none" },
-                  { value: "fade", labelKey: "settings.routeTransition.fade" },
-                  { value: "slide", labelKey: "settings.routeTransition.slide" },
-                  { value: "zoom", labelKey: "settings.routeTransition.zoom" },
-                ],
-                defaultValue: "fade",
-              },
-              {
-                key: "sidebarCollapsed",
-                type: "switch",
-                binding: { store: "settings", path: "appearance.sidebarCollapsed" },
-                defaultValue: false,
-              },
-              {
-                key: "sidebarPlaylistCover",
-                type: "switch",
-                binding: { store: "settings", path: "appearance.sidebarPlaylistCover" },
-                defaultValue: false,
-              },
-              {
-                key: "sidebarCustomize",
-                type: "custom",
-                component: SidebarCustomizeConfig,
-              },
-              {
-                key: "showQualitySwitch",
-                type: "switch",
-                binding: { store: "settings", path: "appearance.showQualitySwitch" },
-                defaultValue: false,
-              },
-            ],
-          },
-        ] satisfies SettingSection[])),
+    {
+      id: "font",
+      items: [
+        {
+          key: "fontConfig",
+          type: "custom",
+          component: FontConfig,
+        },
+      ],
+    },
+    {
+      id: "layout",
+      items: [
+        {
+          key: "layoutMode",
+          type: "select",
+          binding: { store: "settings", path: "appearance.layoutMode" },
+          options: [
+            { value: "default", labelKey: "settings.layoutMode.default" },
+            { value: "sidebar-full", labelKey: "settings.layoutMode.sidebarFull" },
+            { value: "floating", labelKey: "settings.layoutMode.floating" },
+          ],
+          defaultValue: "default",
+        },
+        {
+          key: "songListStyle",
+          type: "select",
+          binding: { store: "settings", path: "appearance.songListStyle" },
+          options: [
+            { value: "comfortable", labelKey: "settings.songListStyle.comfortable" },
+            { value: "compact", labelKey: "settings.songListStyle.compact" },
+          ],
+          defaultValue: "comfortable",
+        },
+        {
+          key: "sidebarCollapsed",
+          type: "switch",
+          binding: { store: "settings", path: "appearance.sidebarCollapsed" },
+          defaultValue: false,
+        },
+        {
+          key: "sidebarPlaylistCover",
+          type: "switch",
+          binding: { store: "settings", path: "appearance.sidebarPlaylistCover" },
+          defaultValue: false,
+        },
+        {
+          key: "sidebarCustomize",
+          type: "custom",
+          component: SidebarCustomizeConfig,
+        },
+        {
+          key: "showQualitySwitch",
+          type: "switch",
+          binding: { store: "settings", path: "appearance.showQualitySwitch" },
+          defaultValue: false,
+        },
+      ],
+    },
+    {
+      id: "softwareAnimations",
+      items: [
+        {
+          key: "reduceMotion",
+          type: "switch",
+          binding: { store: "settings", path: "appearance.reduceMotion" },
+          defaultValue: false,
+        },
+        {
+          key: "routeTransition",
+          type: "select",
+          binding: { store: "settings", path: "appearance.routeTransition" },
+          options: [
+            { value: "none", labelKey: "settings.routeTransition.none" },
+            { value: "fade", labelKey: "settings.routeTransition.fade" },
+            { value: "slide", labelKey: "settings.routeTransition.slide" },
+            { value: "zoom", labelKey: "settings.routeTransition.zoom" },
+          ],
+          defaultValue: "fade",
+        },
+        {
+          key: "seamlessTransition",
+          type: "switch",
+          binding: { store: "settings", path: "appearance.seamlessTransition" },
+          defaultValue: false,
+        },
+      ],
+    },
     {
       id: "playerBar",
       items: [
@@ -188,6 +211,19 @@ const appearanceCategory: SettingCategory = {
           type: "switch",
           binding: { store: "settings", path: "player.showLyricInBar" },
           defaultValue: true,
+          children: [
+            {
+              key: "barLyricMode",
+              type: "select",
+              binding: { store: "settings", path: "player.barLyricMode" },
+              options: [
+                { value: "lyric", labelKey: "settings.barLyricMode.lyric" },
+                { value: "translation", labelKey: "settings.barLyricMode.translation" },
+                { value: "word", labelKey: "settings.barLyricMode.word" },
+              ],
+              defaultValue: "translation",
+            },
+          ],
         },
         {
           key: "showProgressTooltip",
@@ -224,18 +260,83 @@ const appearanceCategory: SettingCategory = {
       ],
     },
     {
-      id: "nowPlaying",
+      id: "fullPlayer",
       items: [
         {
-          key: "playerTheme",
+          key: "playerLayout",
           type: "select",
-          binding: { store: "settings", path: "player.theme" },
+          binding: { store: "settings", path: "player.layout" },
           options: [
-            { value: "original", labelKey: "settings.playerTheme.original" },
-            { value: "apple-music", labelKey: "settings.playerTheme.appleMusic" },
+            { value: "classic", labelKey: "settings.playerLayout.classic" },
+            { value: "fullCover", labelKey: "settings.playerLayout.fullCover" },
+            { value: "fullLyric", labelKey: "settings.playerLayout.fullLyric" },
+            { value: "apple", labelKey: "settings.playerLayout.apple" },
           ],
-          defaultValue: "original",
+          defaultValue: "classic",
+          // 封面占比与自动居中只作用于经典布局
+          childrenCondition: () => useSettingsStore().player.layout === "classic",
+          hideChildren: true,
+          children: [
+            {
+              key: "coverLyricRatio",
+              type: "slider",
+              binding: { store: "settings", path: "player.coverLyricRatio" },
+              min: 0.3,
+              max: 0.6,
+              step: 0.05,
+              defaultValue: 0.45,
+              marks: { 0.3: "30%", 0.45: "45%", 0.6: "60%" },
+            },
+            {
+              key: "autoCenterCover",
+              type: "switch",
+              binding: { store: "settings", path: "player.autoCenterCover" },
+              defaultValue: true,
+            },
+          ],
         },
+        {
+          key: "showPlaybackSource",
+          type: "switch",
+          binding: { store: "settings", path: "player.showPlaybackSource" },
+          defaultValue: false,
+        },
+        {
+          key: "followCoverColor",
+          type: "switch",
+          binding: { store: "settings", path: "player.followCoverColor" },
+          defaultValue: true,
+        },
+        {
+          key: "motionCover",
+          type: "select",
+          binding: { store: "settings", path: "player.motionCoverSource" },
+          options: [
+            { value: "off", labelKey: "settings.motionCover.off" },
+            { value: "ncm", labelKey: "settings.motionCover.ncm" },
+            { value: "am", labelKey: "settings.motionCover.am" },
+            { value: "amFirst", labelKey: "settings.motionCover.amFirst" },
+          ],
+          defaultValue: "off",
+          tag: { text: "Beta" },
+        },
+        {
+          key: "autoImmersive",
+          type: "switch",
+          binding: { store: "settings", path: "player.autoImmersive" },
+          defaultValue: false,
+        },
+        {
+          key: "keepScreenAwake",
+          type: "switch",
+          binding: { store: "settings", path: "system.player.keepScreenAwake" },
+          defaultValue: false,
+        },
+      ],
+    },
+    {
+      id: "playerBackground",
+      items: [
         {
           key: "playerBgType",
           type: "select",
@@ -255,6 +356,17 @@ const appearanceCategory: SettingCategory = {
           childrenCondition: () => useSettingsStore().player.playerBgType === "animation",
           hideChildren: true,
           children: [
+            {
+              key: "playerBgRenderer",
+              type: "select",
+              binding: { store: "settings", path: "player.playerBgRenderer" },
+              options: [
+                { value: "mesh", labelKey: "settings.playerBgRenderer.mesh" },
+                { value: "isolation", labelKey: "settings.playerBgRenderer.isolation" },
+                { value: "titanium", labelKey: "settings.playerBgRenderer.titanium" },
+              ],
+              defaultValue: "mesh",
+            },
             {
               key: "playerBgFlowSpeed",
               type: "slider",
@@ -295,63 +407,240 @@ const appearanceCategory: SettingCategory = {
               key: "playerBgBeat",
               type: "switch",
               binding: { store: "settings", path: "player.playerBgBeat" },
+              visible: () => useSettingsStore().player.playerBgRenderer === "mesh",
               defaultValue: false,
             },
+            {
+              key: "playerBgTitaniumPaletteAlgorithm",
+              type: "select",
+              binding: { store: "settings", path: "player.playerBgTitaniumPaletteAlgorithm" },
+              options: [
+                {
+                  value: "auto",
+                  labelKey: "settings.playerBgTitaniumPaletteAlgorithm.auto",
+                },
+                {
+                  value: "kmeans",
+                  labelKey: "settings.playerBgTitaniumPaletteAlgorithm.kmeans",
+                },
+                {
+                  value: "octtree",
+                  labelKey: "settings.playerBgTitaniumPaletteAlgorithm.octtree",
+                },
+              ],
+              visible: () => useSettingsStore().player.playerBgRenderer === "titanium",
+              defaultValue: "auto",
+              hideDescription: true,
+            },
+            {
+              key: "playerBgTitaniumGrain",
+              type: "slider",
+              binding: { store: "settings", path: "player.playerBgTitaniumGrain" },
+              min: 0,
+              max: 1,
+              step: 0.01,
+              visible: () => useSettingsStore().player.playerBgRenderer === "titanium",
+              defaultValue: 0.7,
+              marks: { 0: "0", 0.5: "0.5", 1: "1" },
+              hideDescription: true,
+            },
+            {
+              key: "playerBgTitaniumSparkle",
+              type: "slider",
+              binding: { store: "settings", path: "player.playerBgTitaniumSparkle" },
+              min: 0,
+              max: 1,
+              step: 0.01,
+              visible: () => useSettingsStore().player.playerBgRenderer === "titanium",
+              defaultValue: 0.75,
+              marks: { 0: "0", 0.5: "0.5", 1: "1" },
+              hideDescription: true,
+            },
+            {
+              key: "playerBgTitaniumSheen",
+              type: "slider",
+              binding: { store: "settings", path: "player.playerBgTitaniumSheen" },
+              min: 0,
+              max: 1,
+              step: 0.01,
+              visible: () => useSettingsStore().player.playerBgRenderer === "titanium",
+              defaultValue: 0.5,
+              marks: { 0: "0", 0.5: "0.5", 1: "1" },
+              hideDescription: true,
+            },
+            {
+              key: "playerBgTitaniumMetalness",
+              type: "slider",
+              binding: { store: "settings", path: "player.playerBgTitaniumMetalness" },
+              min: 0,
+              max: 1,
+              step: 0.01,
+              visible: () => useSettingsStore().player.playerBgRenderer === "titanium",
+              defaultValue: 0.35,
+              marks: { 0: "0", 0.5: "0.5", 1: "1" },
+              hideDescription: true,
+            },
+            {
+              key: "playerBgTitaniumCrestShiftMs",
+              type: "slider",
+              binding: { store: "settings", path: "player.playerBgTitaniumCrestShiftMs" },
+              min: 300,
+              max: 6000,
+              step: 100,
+              visible: () => useSettingsStore().player.playerBgRenderer === "titanium",
+              defaultValue: 2000,
+              marks: { 300: "300", 2000: "2000", 6000: "6000" },
+            },
+            {
+              key: "playerBgTitaniumDithering",
+              type: "switch",
+              binding: { store: "settings", path: "player.playerBgTitaniumDithering" },
+              visible: () => useSettingsStore().player.playerBgRenderer === "titanium",
+              defaultValue: true,
+            },
           ],
-        },
-        {
-          key: "coverLayout",
-          visible: () => useSettingsStore().player.theme !== "apple-music",
-          type: "select",
-          binding: { store: "settings", path: "player.coverLayout" },
-          options: [
-            { value: "default", labelKey: "settings.coverLayout.default" },
-            { value: "fullscreen", labelKey: "settings.coverLayout.fullscreen" },
-          ],
-          defaultValue: "default",
-        },
-        {
-          key: "coverLyricRatio",
-          visible: () => useSettingsStore().player.theme !== "apple-music",
-          type: "slider",
-          binding: { store: "settings", path: "player.coverLyricRatio" },
-          min: 0.3,
-          max: 0.6,
-          step: 0.05,
-          defaultValue: 0.45,
-          marks: { 0.3: "30%", 0.45: "45%", 0.6: "60%" },
-        },
-        {
-          key: "autoCenterCover",
-          visible: () => useSettingsStore().player.theme !== "apple-music",
-          type: "switch",
-          binding: { store: "settings", path: "player.autoCenterCover" },
-          defaultValue: true,
-        },
-        {
-          key: "showPlaybackSource",
-          visible: () => useSettingsStore().player.theme !== "apple-music",
-          type: "switch",
-          binding: { store: "settings", path: "player.showPlaybackSource" },
-          defaultValue: false,
-        },
-        {
-          key: "followCoverColor",
-          visible: () => useSettingsStore().player.theme !== "apple-music",
-          type: "switch",
-          binding: { store: "settings", path: "player.followCoverColor" },
-          defaultValue: true,
-        },
-        {
-          key: "autoImmersive",
-          visible: () => useSettingsStore().player.theme !== "apple-music",
-          type: "switch",
-          binding: { store: "settings", path: "player.autoImmersive" },
-          defaultValue: false,
         },
       ],
     },
   ],
 };
+
+// 移动端保留触控主题与 iPad 分屏布局，播放器背景由移动渲染器管理
+if (isMobile) {
+  appearanceCategory.sections = appearanceCategory.sections?.filter(
+    (section) =>
+      !["font", "layout", "softwareAnimations", "fullPlayer", "playerBackground"].includes(
+        section.id,
+      ),
+  );
+  appearanceCategory.sections?.push({
+    id: "nowPlaying",
+    items: [
+      {
+        key: "playerTheme",
+        type: "select",
+        binding: { store: "settings", path: "player.theme" },
+        options: [
+          { value: "original", labelKey: "settings.playerTheme.original" },
+          { value: "apple-music", labelKey: "settings.playerTheme.appleMusic" },
+        ],
+        defaultValue: "original",
+      },
+      {
+        key: "playerBgType",
+        type: "select",
+        binding: { store: "settings", path: "player.playerBgType" },
+        options: [
+          { value: "blur", labelKey: "settings.playerBgType.blur" },
+          { value: "solid", labelKey: "settings.playerBgType.solid" },
+          { value: "animation", labelKey: "settings.playerBgType.animation" },
+        ],
+        defaultValue: "blur",
+        confirm: {
+          when: (next) => next === "animation",
+          titleKey: "settings.confirm.highResourceTitle",
+          contentKey: "settings.confirm.highResourceContent",
+          type: "warning",
+        },
+        childrenCondition: () => useSettingsStore().player.playerBgType === "animation",
+        hideChildren: true,
+        children: [
+          {
+            key: "playerBgFlowSpeed",
+            type: "slider",
+            binding: { store: "settings", path: "player.playerBgFlowSpeed" },
+            min: 0.1,
+            max: 10,
+            step: 0.1,
+            defaultValue: 4,
+            marks: { 0.1: "0.1", 4: "4", 10: "10" },
+          },
+          {
+            key: "playerBgRenderScale",
+            type: "slider",
+            binding: { store: "settings", path: "player.playerBgRenderScale" },
+            min: 0.5,
+            max: 2,
+            step: 0.1,
+            defaultValue: 0.5,
+            marks: { 0.5: "0.5", 1: "1", 2: "2" },
+          },
+          {
+            key: "playerBgFps",
+            type: "slider",
+            binding: { store: "settings", path: "player.playerBgFps" },
+            min: 24,
+            max: 120,
+            step: 2,
+            defaultValue: 30,
+            marks: { 24: "24", 60: "60", 120: "120" },
+          },
+          {
+            key: "playerBgFreezeOnPause",
+            type: "switch",
+            binding: { store: "settings", path: "player.playerBgFreezeOnPause" },
+            defaultValue: false,
+          },
+          {
+            key: "playerBgBeat",
+            type: "switch",
+            binding: { store: "settings", path: "player.playerBgBeat" },
+            defaultValue: false,
+          },
+        ],
+      },
+      {
+        key: "coverLayout",
+        visible: () => useSettingsStore().player.theme !== "apple-music",
+        type: "select",
+        binding: { store: "settings", path: "player.coverLayout" },
+        options: [
+          { value: "default", labelKey: "settings.coverLayout.default" },
+          { value: "fullscreen", labelKey: "settings.coverLayout.fullscreen" },
+        ],
+        defaultValue: "default",
+      },
+      {
+        key: "coverLyricRatio",
+        visible: () => useSettingsStore().player.theme !== "apple-music",
+        type: "slider",
+        binding: { store: "settings", path: "player.coverLyricRatio" },
+        min: 0.3,
+        max: 0.6,
+        step: 0.05,
+        defaultValue: 0.45,
+        marks: { 0.3: "30%", 0.45: "45%", 0.6: "60%" },
+      },
+      {
+        key: "autoCenterCover",
+        visible: () => useSettingsStore().player.theme !== "apple-music",
+        type: "switch",
+        binding: { store: "settings", path: "player.autoCenterCover" },
+        defaultValue: true,
+      },
+      {
+        key: "showPlaybackSource",
+        visible: () => useSettingsStore().player.theme !== "apple-music",
+        type: "switch",
+        binding: { store: "settings", path: "player.showPlaybackSource" },
+        defaultValue: false,
+      },
+      {
+        key: "followCoverColor",
+        visible: () => useSettingsStore().player.theme !== "apple-music",
+        type: "switch",
+        binding: { store: "settings", path: "player.followCoverColor" },
+        defaultValue: true,
+      },
+      {
+        key: "autoImmersive",
+        visible: () => useSettingsStore().player.theme !== "apple-music",
+        type: "switch",
+        binding: { store: "settings", path: "player.autoImmersive" },
+        defaultValue: false,
+      },
+    ],
+  });
+}
 
 export default appearanceCategory;

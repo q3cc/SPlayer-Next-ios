@@ -1,7 +1,7 @@
 import { mount } from "@vue/test-utils";
 import { nextTick, reactive, ref } from "vue";
 import { expect, it, vi } from "vitest";
-import BottomSpectrum from "./BottomSpectrum.vue";
+import BottomSpectrum from "./MobileBottomSpectrum.vue";
 
 const visibility = ref("visible");
 const status = reactive({ isPlaying: true });

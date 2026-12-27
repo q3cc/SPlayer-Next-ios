@@ -118,7 +118,7 @@ export const HOTKEY_ACTIONS: HotkeyActionMeta[] = [
   {
     id: "view.closePlayer",
     labelKey: "settings.hotkeys.actions.closePlayer",
-    defaultBinding: { inApp: "CommandOrControl+Escape", global: null },
+    defaultBinding: { inApp: "CommandOrControl+Shift+X", global: null },
     allowGlobal: false,
   },
   {
@@ -137,6 +137,18 @@ export const HOTKEY_ACTIONS: HotkeyActionMeta[] = [
     id: "view.searchInPage",
     labelKey: "settings.hotkeys.actions.searchInPage",
     defaultBinding: { inApp: "/", global: null },
+    allowGlobal: false,
+  },
+  {
+    id: "view.openSettings",
+    labelKey: "settings.hotkeys.actions.openSettings",
+    defaultBinding: { inApp: "CommandOrControl+,", global: null },
+    allowGlobal: false,
+  },
+  {
+    id: "view.togglePlayer",
+    labelKey: "settings.hotkeys.actions.togglePlayer",
+    defaultBinding: { inApp: "CommandOrControl+Shift+P", global: null },
     allowGlobal: false,
   },
 ];

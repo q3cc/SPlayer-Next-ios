@@ -40,3 +40,8 @@ export const setMatchedId = (
 export const clearLyricMatchCache = (): void => {
   clearLyricStorage(PREFIX);
 };
+
+/** 移除一首歌曲的匹配记录 */
+export const deleteMatchedId = (fingerprint: string, platform: Platform): void => {
+  localStorage.removeItem(`${PREFIX}${platform}.${fingerprint}`);
+};

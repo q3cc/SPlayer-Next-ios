@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
-import type { Track, PlayerState } from "@shared/types/player";
-import type { LyricLine, LyricData } from "@shared/types/lyrics";
+import type { Track, PlayerState, LoadResult } from "@shared/types/player";
+import type { LyricLine } from "lyric-kit";
+import type { LyricData } from "@shared/types/lyrics";
+
 import type {
   NowPlayingSnapshot,
   NowPlayingPositionSync,
@@ -17,6 +19,8 @@ type NowPlayingEvents = {
   "position-sync": [NowPlayingPositionSync];
   /** 当前曲目歌词偏移变化 */
   "lyric-offset-change": [NowPlayingLyricOffsetSync];
+  /** 当前曲目喜欢状态变化 */
+  "like-state-change": [{ liked: boolean }];
 };
 
 /** 当前歌曲轻量信息 */
@@ -29,6 +33,20 @@ let currentSource: LyricData = null;
 let lastPosition = 0;
 /** lastPosition 真实成立的墙钟时刻（Date.now 毫秒），用于补偿其过期时长 */
 let lastPositionAt = 0;
+let pendingTransition: { trackId: string; anchor: NonNullable<LoadResult["playback"]> } | null =
+  null;
+
+/**
+ * 保留新曲的真实锚点，等界面提交对应歌词时一起切换
+ * @param trackId - 新曲标识
+ * @param anchor - 引擎交接时的位置与状态
+ */
+export const prepareTransition = (
+  trackId: string,
+  anchor: NonNullable<LoadResult["playback"]>,
+): void => {
+  pendingTransition = { trackId, anchor };
+};
 /** 当前是否处于播放态 */
 let playing = false;
 /** 完整播放状态，区分 stopped 与 paused */
@@ -37,6 +55,8 @@ let playState: PlayerState = "idle";
 let playSpeed = 1.0;
 /** 当前曲目对应的歌词偏移（ms，正值为歌词提前） */
 let currentLyricOffsetMs = 0;
+/** 当前曲目是否已喜欢 */
+let currentLiked = false;
 
 /** 内部事件总线 */
 const emitter = new EventEmitter<NowPlayingEvents>();
@@ -78,11 +98,26 @@ export const update = (track: Track | null, lyric: LyricLine[], source: LyricDat
   currentTrack = track;
   currentLyric = lyric;
   currentSource = source;
-  if (trackChanged) {
+  if (pendingTransition && pendingTransition.trackId === track?.id) {
+    const { anchor } = pendingTransition;
+    lastPosition = anchor.position;
+    lastPositionAt = anchor.timestamp;
+    playing = anchor.state === "playing";
+    playState = anchor.state;
+    playSpeed = anchor.speed;
+    pendingTransition = null;
+  } else if (trackChanged) {
     // 重置播放进度
     lastPosition = 0;
     lastPositionAt = Date.now();
+    pendingTransition = null;
+  }
+  if (trackChanged) {
     emitter.emit("track-change", { track });
+    if (!track && currentLiked) {
+      currentLiked = false;
+      emitter.emit("like-state-change", { liked: false });
+    }
   }
   // 曲目或歌词源任一变化都重读偏移并广播
   const key = track?.id ? offsetKey(track.id, source) : "";
@@ -157,6 +192,16 @@ export const onSpeedChange = (speed: number): void => {
 const LYRIC_OFFSET_LIMIT_MS = 60_000;
 
 /**
+ * 同步当前曲目喜欢状态
+ * @param liked - 是否已喜欢
+ */
+export const onLikeStateChange = (liked: boolean): void => {
+  if (currentLiked === liked) return;
+  currentLiked = liked;
+  emitter.emit("like-state-change", { liked });
+};
+
+/**
  * 写入指定曲目的歌词偏移；0 视为清除
  * 偏移跟随当前歌词源，持久化到 store 并在影响当前曲目时广播
  * @param trackId - 目标 Track.id
@@ -200,6 +245,7 @@ export const lightSnapshot = () => ({
   playing,
   state: playState,
   speed: playSpeed,
+  liked: currentLiked,
   lyricOffsetMs: currentLyricOffsetMs,
   lyricAvailable: currentLyric.length > 0,
   lyricLineCount: currentLyric.length,
@@ -216,11 +262,16 @@ export const lyricSnapshot = () => ({
 
 /** 清空 */
 export const clear = (): void => {
+  pendingTransition = null;
   currentTrack = null;
   currentLyric = [];
   currentSource = null;
   currentLyricOffsetMs = 0;
   currentOffsetKey = "";
+  if (currentLiked) {
+    currentLiked = false;
+    emitter.emit("like-state-change", { liked: false });
+  }
   emitter.emit("lyric-change", snapshot());
   emitter.emit("lyric-offset-change", { trackId: null, offsetMs: 0 });
 };
@@ -249,4 +300,12 @@ export const onLyricOffsetChange = (
 ): (() => void) => {
   emitter.on("lyric-offset-change", listener);
   return () => emitter.off("lyric-offset-change", listener);
+};
+
+/** 订阅当前曲目喜欢状态变化 */
+export const onLikeStateChangeEvent = (
+  listener: (data: { liked: boolean }) => void,
+): (() => void) => {
+  emitter.on("like-state-change", listener);
+  return () => emitter.off("like-state-change", listener);
 };

@@ -1,4 +1,3 @@
-// eslint-disable-next-line @typescript-eslint/no-require-imports -- github-script 使用 CommonJS 加载发布脚本。
 const fs = require("node:fs");
 
 /** 先上传带提交号的附件，再更新通道指针，避免新旧构建混用。 */

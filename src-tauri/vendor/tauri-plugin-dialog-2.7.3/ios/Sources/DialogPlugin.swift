@@ -63,6 +63,19 @@ enum PickerMode: String, Decodable {
 
 class DialogPlugin: Plugin {
 
+  private weak var hostWebView: WKWebView?
+
+  /// 记录当前插件所在的网页，避免 iPad 多窗口下选择器找不到宿主
+  override func load(webview: WKWebView) {
+    super.load(webview: webview)
+    hostWebView = webview
+  }
+
+  /// 在主线程按当前窗口定位弹窗所属的控制器
+  private var hostController: UIViewController? {
+    hostWebView?.window?.rootViewController ?? manager.viewController
+  }
+
   var filePickerController: FilePickerController!
   var onFilePickerResult: ((FilePickerEvent) -> Void)? = nil
   private var filePickerActive = false
@@ -347,7 +360,7 @@ class DialogPlugin: Plugin {
   private func presentViewController(_ viewControllerToPresent: UIViewController) {
     let trace = pickerTrace
     trace?.log("present-request")
-    guard let presenter = self.manager.viewController,
+    guard let presenter = hostController, presenter.viewIfLoaded?.window != nil,
           presenter.presentedViewController == nil else {
       trace?.log("present-rejected")
       onFilePickerEvent(.error("无法打开文件选择器，请关闭当前弹窗后重试"))
@@ -454,10 +467,14 @@ class DialogPlugin: Plugin {
   }
 
   @objc public func showMessageDialog(_ invoke: Invoke) throws {
-    let manager = self.manager
     let args = try invoke.parseArgs(MessageDialogOptions.self)
 
-    DispatchQueue.main.async { [] in
+    DispatchQueue.main.async {
+      guard let presenter = self.hostController, presenter.viewIfLoaded?.window != nil,
+            presenter.presentedViewController == nil else {
+        invoke.reject("无法打开提示框，请关闭当前弹窗后重试")
+        return
+      }
       let alert = UIAlertController(
         title: args.title, message: args.message, preferredStyle: UIAlertController.Style.alert)
 
@@ -493,7 +510,7 @@ class DialogPlugin: Plugin {
         )
       )
 
-      manager.viewController?.present(alert, animated: true, completion: nil)
+      presenter.present(alert, animated: true, completion: nil)
     }
   }
 

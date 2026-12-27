@@ -24,13 +24,20 @@ def main():
             width, height = image.size
             if width <= height:
                 raise RuntimeError("此检查仅用于未拖动画中画的横屏 iPad 测试")
-            # 同时落在旧版 16:9 与新版 4:1 小窗内部，不能把窄条下方壁纸当成歌词。
-            region = image.crop((int(width * .78), int(height * .055),
-                                 int(width * .96), int(height * .115))).convert("RGB")
-            bright = sum(min(pixel) >= 180 for pixel in region.getdata())
-            ratio = bright / (region.width * region.height)
-            print(f"{prefix}: bright_pixels={bright}, ratio={ratio:.6f}", flush=True)
-            if ratio < .001:
+            # 只采集歌词区域，排除左侧封面和右上角系统按钮
+            region = image.crop((int(width * .70), int(height * .065),
+                                 int(width * .92), int(height * .115))).convert("RGB")
+            # 逐行歌词通篇使用已唱色，系统按钮浮现时红色也会随背景变暗
+            pixels = region.get_flattened_data() if hasattr(region, "get_flattened_data") else region.getdata()
+            white = sum(min(pixel) >= 180 for pixel in pixels)
+            played = sum(
+                r >= 110 and r - max(g, b) >= 50 and abs(g - b) < 30
+                for r, g, b in pixels
+            )
+            dark = sum(max(pixel) < 80 for pixel in pixels) / len(pixels)
+            ratio = (white + played) / len(pixels)
+            print(f"{prefix}: white={white}, played={played}, text={ratio:.6f}, dark={dark:.6f}", flush=True)
+            if ratio < .001 or dark < .5:
                 failed = True
                 print("FAIL: 画中画内容区域没有可见文字，不能把窗口开启当作显示正常", flush=True)
     return 1 if failed else 0

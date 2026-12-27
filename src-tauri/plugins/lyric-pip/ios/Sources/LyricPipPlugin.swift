@@ -4,6 +4,7 @@ import Darwin
 import Tauri
 import UIKit
 import ImageIO
+import WebKit
 
 private struct LyricContent: Decodable {
   let title: String
@@ -84,6 +85,18 @@ class LyricPipPlugin: Plugin, AVPictureInPictureControllerDelegate,
   private let lyricRenderer = PipLyricRenderer()
   private let previewRenderer = PipLyricRenderer()
   private var appearanceView: SystemAppearanceView?
+  private weak var hostWebView: WKWebView?
+
+  /// 记录播放器所在的 WebView，跟随 iPad 当前场景定位视频源
+  override func load(webview: WKWebView) {
+    super.load(webview: webview)
+    hostWebView = webview
+  }
+
+  /// 将观察视图和画中画视频源挂在网页所在窗口的根视图中
+  private var hostView: UIView? {
+    hostWebView?.window?.rootViewController?.viewIfLoaded ?? manager.viewController?.viewIfLoaded
+  }
   private var frameInterval: Double { LyricTimeline.frameInterval(content?.style.frameRate) }
 
   private var displayReadiness: String {
@@ -97,7 +110,7 @@ class LyricPipPlugin: Plugin, AVPictureInPictureControllerDelegate,
 
   @objc public func appearance(_ invoke: Invoke) {
     DispatchQueue.main.async {
-      guard let parent = self.manager.viewController?.view else {
+      guard let parent = self.hostView else {
         invoke.reject("应用窗口尚未准备好")
         return
       }
@@ -249,7 +262,7 @@ class LyricPipPlugin: Plugin, AVPictureInPictureControllerDelegate,
         invoke.reject("歌词小窗已开启或正在启动")
         return
       }
-      guard let parent = self.manager.viewController?.view else {
+      guard let parent = self.hostView else {
         invoke.reject("应用窗口尚未准备好")
         return
       }

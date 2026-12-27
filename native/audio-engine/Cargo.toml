@@ -9,12 +9,13 @@ crate-type = ["cdylib"]
 [dependencies]
 napi = { workspace = true, features = ["napi9", "serde-json", "tokio_rt"] }
 napi-derive = { workspace = true }
-ffmpeg_audio = { version = "0.3.1", default-features = false, features = [
+ffmpeg_audio = { git = "https://github.com/SPlayer-Dev/ffmpeg-audio", tag = "v0.4.0-spn.1", default-features = false, features = [
   "http",
   "tracing",
 ] }
 libc = "0.2"
 parking_lot = "0.12"
+crossbeam-queue = "0.3.14"
 anyhow = { workspace = true }
 serde_json = "1"
 thiserror = "2"
@@ -42,6 +43,7 @@ cpal = { version = "0.18.2", default-features = false, features = [
 windows-core = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18.2", default-features = false, features = ["realtime-dbus"] }
 pipewire = { version = "0.10.0", features = ["v0_3_53"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

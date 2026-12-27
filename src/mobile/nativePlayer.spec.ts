@@ -128,6 +128,52 @@ it("加载前安装原生事件，返回真实进度并同步歌词小窗", asyn
   });
 });
 
+it("等待 Siri 释放控制时切歌，旧请求不能覆盖新播放或触发旧进度恢复", async () => {
+  const player = createNativePlayer({} as PlayerApi);
+  let release!: () => void;
+  const interrupted = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let pending = true;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "plugin:native-audio|siri" && pending) {
+      pending = false;
+      await interrupted;
+    }
+    return status;
+  });
+  const previous = player.load("file:///old.wav", { startPosition: 5000 });
+  await vi.waitFor(() => expect(pending).toBe(false));
+  const latest = await player.load("file:///new.wav", { startPosition: 16000 });
+  release();
+  expect(await previous).toMatchObject({ success: false, error: "已切换歌曲" });
+  expect(latest.data?.generation).toBe(2);
+  const commands = mocks.invoke.mock.calls.filter(([name]) =>
+    ["plugin:native-audio|load", "plugin:native-audio|control"].includes(name),
+  );
+  expect(commands).toEqual([
+    ["plugin:native-audio|load", expect.objectContaining({ source: "file:///new.wav" })],
+    ["plugin:native-audio|control", { action: "seek", position: 16000 }],
+  ]);
+});
+
+it("原生播放结束和音源异常事件带上当前歌曲的加载代次", async () => {
+  const player = createNativePlayer({} as PlayerApi);
+  const events = vi.fn();
+  player.onEvent(events);
+  await player.load("file:///old.wav");
+  const result = await player.load("file:///new.wav");
+  const generation = result.data?.generation;
+  expect(generation).toBe(2);
+  mocks.listener.mock.calls.find(([, name]) => name === "error")![2]({ message: "读取失败" });
+  expect(events).toHaveBeenLastCalledWith({
+    type: "sourceError",
+    data: { error: "读取失败", position: status.position, generation },
+  });
+  mocks.listener.mock.calls.find(([, name]) => name === "ended")![2]();
+  expect(events).toHaveBeenLastCalledWith({ type: "ended", generation });
+});
+
 it("加载时将歌曲身份与音源一起下发，避免后台把进度记到另一首歌", async () => {
   const player = createNativePlayer({} as PlayerApi);
   await player.load("https://example.com/song.mp3", {

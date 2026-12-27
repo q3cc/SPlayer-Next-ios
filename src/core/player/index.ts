@@ -1,10 +1,18 @@
-import type { PlaybackContext, Track } from "@shared/types/player";
-import { playbackDuration } from "@shared/utils/playbackDuration";
+import type {
+  IpcResponse,
+  LoadResult,
+  PlayerEvent,
+  PlaybackFailure,
+  PlaybackContext,
+  RepeatMode,
+  ShuffleMode,
+  Track,
+} from "@shared/types/player";
+import { AUTOMIX_LOOKAHEAD_MS, TRANSITION_LOOKAHEAD_MS } from "@shared/constants/playback";
+import type { PlaybackTransitionMode } from "@shared/types/automix";
 import type { TagEditRequest, TagWriteOutcome } from "@shared/types/tagEditor";
-import type { PersonalFmOptions } from "@/types/netease";
+import type { PersonalFmOptions } from "@shared/types/platform/netease";
 import { handleEvent } from "./events";
-import { resetSeek, seek } from "./seek";
-import type { RepeatMode, ShuffleMode } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
@@ -18,59 +26,86 @@ import * as playback from "@/services/playback";
 import * as lyricLoader from "@/services/lyric/loader";
 import * as coverLoader from "@/services/coverLoader";
 import * as abLoop from "@/services/abLoop";
+import * as autoClose from "@/services/autoClose";
 import * as cacheScheduler from "@/services/cacheScheduler";
+import { getDeviceVolume, setDeviceVolume } from "@/services/deviceVolume";
 import { resolveTrackSource, type ResolvedTrackSource } from "@/services/audioSource";
 import {
   consumePreloadedTrack,
   disposeNextTrackPreload,
+  invalidateNextTrackPreload,
   installNextTrackPreloadWatchers,
+  beginPreparedTransition,
+  peekPreparedTrack,
+  finishPreparedTransition,
   scheduleNextTrackPreload,
 } from "@/services/nextTrackPreloader";
-import { installPlayStats } from "./stats";
+import { getNextTrackCandidate } from "./candidate";
+import { installPlayStats, onTrackEnded } from "./stats";
 import { useFavorite } from "@/composables/useFavorite";
 import { extractColorFromUrl } from "@/utils/color";
 import { handleError, isSkippableError } from "@/utils/errors";
 import { ErrorCode } from "@shared/types/errors";
 import { shouldSkipDjTrack } from "@/utils/preset/djMode";
+import { shouldSkipKeywordTrack } from "@/utils/preset/skipKeywords";
 import { toast } from "@/composables/useToast";
 import i18n from "@/i18n";
 
-export { hasReachedSeekTarget, isSeeking, markSeek, seek } from "./seek";
-
 /** 加载运行时选项 */
 interface LoadRuntimeOptions {
+  /** 待消费的原生预载槽位标识，仅用于首次加载尝试 */
+  preparedId?: string;
   /** 是否抑制错误提示 */
   suppressErrorToast?: boolean;
   /** 本次播放的来源上下文 */
   context?: PlaybackContext;
-  /** 本次音源来自持久下载，可等本地歌词详情再加载。 */
-  downloaded?: boolean;
+  /** 原生交叉过渡已经完成时直接应用其元数据 */
+  transitionResult?: IpcResponse<LoadResult>;
+  /** 解码起点和短期地址有效期由本次解析结果决定 */
+  startPosition?: number;
+  resolved?: ResolvedTrackSource;
+  preservePlayback?: boolean;
+}
+
+/** 等待原生交接时暂存曲尾，由交接结果确认归属 */
+interface ActiveTransition {
+  id: string;
+  token: number;
+  ended?: Extract<PlayerEvent, { type: "ended" }>;
 }
 
 /** 单次音源兜底过程的重试状态 */
 interface SourceRetryState {
+  /** 已下载文件加载失败后不再重复命中 */
+  skipDownloaded: boolean;
+  skipCache: boolean;
   /** 是否已放弃官方在线接口，后续仅尝试插件 */
   skipOfficialOnline: boolean;
   /** 已尝试且需跳过的插件 ID */
   skippedPluginIds: Set<string>;
 }
 
-/**
- * 单次解析并加载音源的结果
- * - loaded: 已拿到解析结果，并完成一次 load（成功或失败都算）
- * - unresolved: 当前重试策略下没有可用音源
- * - cancelled: 加载期间被新的切歌/重载请求接管
- */
+/** 取址失败时仍可能保留旧音频，加载失败时引擎已被替换 */
 type LoadSourceResult =
-  | { status: "loaded"; result: LoadOutcome; resolved: ResolvedTrackSource }
-  | { status: "unresolved" }
+  | { status: "loaded"; source: ResolvedTrackSource }
+  | { status: "unresolved" | "failed"; error?: string }
   | { status: "cancelled" };
 
 /** 引擎 load 竞态 token */
 let loadToken = 0;
 /** loadTrack 竞态 token */
 let trackToken = 0;
-/** 连续加载失败计数，成功时重置 */
+/** 每次播放或暂停请求推进一次，迟到的命令结果不能覆盖新操作 */
+let intentRevision = 0;
+/** 用户播放意图独立于引擎自然结束或故障时发出的状态 */
+let playRequested: boolean | undefined;
+let stoppedByUser = false;
+/** 仅在等待原生加载响应期间暂存故障，由响应中的代次确认归属 */
+let pendingLoad: { failure?: PlaybackFailure; ended?: number } | undefined;
+let activeSourceProvider: ResolvedTrackSource["provider"] | undefined;
+let activeTransition: ActiveTransition | undefined;
+let lastLoggedTransitionId: string | null = null;
+/** 连续播放失败计数，实际播放推进后重置 */
 let consecutiveFailures = 0;
 /** 连续失败硬上限 */
 const MAX_CONSECUTIVE_FAILURES = 5;
@@ -81,42 +116,53 @@ const SKIP_ON_ERROR_DELAY_MS = 1000;
  * 单曲级失败兜底
  * 达到连续失败上限 / 队列长度则交 onQueueEnded 停下
  * @param myToken - 调用方进入失败路径时的 token 快照
- * @param getCurrentToken - 取该 token 的最新值，setTimeout 触发时再次比对
+ * @param autoPlay - 跳曲后是否自动播放
  */
-const skipOnFailure = async (myToken: number, getCurrentToken: () => number): Promise<void> => {
+const skipOnFailure = async (myToken: number, autoPlay = true): Promise<void> => {
   consecutiveFailures++;
   if (
     consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
-    consecutiveFailures >= queue.queueLength.value
+    (!useStatusStore().fmMode && consecutiveFailures >= queue.queueLength.value)
   ) {
     const reachedMax = consecutiveFailures >= MAX_CONSECUTIVE_FAILURES;
     consecutiveFailures = 0;
     await onQueueEnded();
     if (reachedMax) {
       handleError(ErrorCode.MAX_CONSECUTIVE_FAILURES);
+    } else {
+      handleError(ErrorCode.PLAYBACK_FAILED);
     }
     return;
   }
   setTimeout(() => {
-    if (myToken === getCurrentToken()) nextTrack();
+    if (myToken === trackToken) nextTrack(playRequested ?? autoPlay);
   }, SKIP_ON_ERROR_DELAY_MS);
 };
 
 /** load() 的结果；失败时附带错误码，跳曲决策交给调用方 */
-export type LoadOutcome = { ok: true; track: Track | null } | { ok: false; error?: string };
+export type LoadOutcome =
+  | { ok: true; track: Track | null }
+  | { ok: false; error?: string; httpStatus?: number; position?: number };
 
 /**
  * 切歌通用前置
- * @param duration 新歌时长（毫秒），未知时传 0
+ * @param duration - 新歌时长（毫秒），未知时传 0
+ * @param anchor - 已经播放的新曲锚点，交接时保持源时间连续
  */
-const resetForLoad = (duration: number): void => {
+const resetForLoad = (duration: number, anchor?: LoadResult["playback"]): void => {
   const status = useStatusStore();
   status.trackLoading = true;
-  status.position = 0;
+  status.transitioning = false;
+  const position = anchor
+    ? anchor.position +
+      (anchor.state === "playing" ? Math.max(0, Date.now() - anchor.timestamp) * anchor.speed : 0)
+    : 0;
+  status.position = Math.min(position, duration > 0 ? duration : Infinity);
   status.duration = duration;
-  playback.setCurrentTime(0, { force: true });
   playback.setDuration(duration);
-  playback.setPlaying(false);
+  if (anchor) playback.setSpeed(anchor.speed);
+  playback.setPlaying(anchor?.state === "playing");
+  playback.setCurrentTime(status.position, { force: true });
   // 上一首未达到缓存触发阈值的请求丢弃
   cacheScheduler.cancel();
 };
@@ -126,7 +172,8 @@ const resetForLoad = (duration: number): void => {
  * @param source - 音频文件路径或网络地址
  * @param autoPlay - 是否自动播放
  * @param meta - 渲染层下发给主进程的权威 Track（用于 SMTC/托盘）
- * @param options - 加载时的内部控制项
+ * @param options - 加载时的内部控制项，可携带待消费的预载槽位标识
+ * @returns 加载成功时返回更新后的歌曲，失败时返回错误信息
  */
 export const load = async (
   source: string,
@@ -136,29 +183,49 @@ export const load = async (
 ): Promise<LoadOutcome> => {
   const status = useStatusStore();
   const token = ++loadToken;
+  const revision = intentRevision;
+  const pending: NonNullable<typeof pendingLoad> = {};
+  pendingLoad = pending;
   // 切歌即清空 AB 循环（per-song 状态）
-  abLoop.reset();
+  if (!options.preservePlayback) abLoop.reset();
   // 清除上一次 seek 残留
-  resetSeek();
-  resetForLoad(meta?.duration ?? 0);
+  seekTarget = null;
+  playback.setSeeking(false);
+  resetForLoad(meta?.duration ?? 0, options.transitionResult?.data?.playback);
   // 非本地并行歌词与取色
-  const isOnline = meta?.source !== "local";
-  if (isOnline && !options.downloaded) {
+  const isOnline = meta?.source !== "local" && options.resolved?.provider !== "download";
+  if (isOnline && !options.preservePlayback) {
     void lyricLoader.loadForTrack(null);
     extractColorFromUrl(meta?.cover ?? meta?.coverOriginal ?? null);
     if (meta) void coverLoader.loadCoverForTrack(meta);
   }
   try {
-    const result = await window.api.player.load(source, {
-      autoPlay,
-      meta,
-      context: options.context,
-    });
+    const result =
+      options.transitionResult ??
+      (await window.api.player.load(source, {
+        autoPlay,
+        meta,
+        context: options.context,
+        preparedId: options.preparedId,
+        ...(options.resolved?.refreshAt != null ? { refreshAt: options.resolved.refreshAt } : {}),
+        ...(options.startPosition != null ? { startPosition: options.startPosition } : {}),
+        ...(options.preservePlayback ? { preservePlayback: true } : {}),
+      }));
     // 竞态保护
     if (token !== loadToken) return { ok: false };
+    if (pending.failure && pending.failure.generation === result.data?.generation) {
+      const failure = pending.failure;
+      lastFailureGeneration = failure.generation;
+      status.state = "stopped";
+      return {
+        ok: false,
+        error: failure.error,
+        httpStatus: failure.httpStatus,
+        position: failure.position,
+      };
+    }
     if (result.success && result.data) {
       const { detail, mediaInfo } = result.data;
-      consecutiveFailures = 0;
       const media = useMediaStore();
       // 把引擎提取的 mediaInfo 与已有 Track 合并；身份字段保留
       media.enrichTrack(mediaInfo, detail);
@@ -168,48 +235,51 @@ export const load = async (
         queue.updateQueueTracks([enriched]);
       }
       // 避免重复请求
-      if (!isOnline || detail.downloaded || options.downloaded) {
+      if (!isOnline) {
         lyricLoader.loadForTrack(detail);
         extractColorFromUrl(enriched?.cover ?? null);
         if (enriched) void coverLoader.loadCoverForTrack(enriched);
       }
-      // 列表元数据是整首歌曲时长；进度条必须使用实际音源时长，尤其是 QQ/KG 试听。
-      const dur = playbackDuration(mediaInfo.duration, enriched?.duration ?? 0);
+      const dur = enriched?.duration ?? mediaInfo.duration;
       status.duration = dur;
-      status.state = autoPlay ? "playing" : "paused";
+      status.state = result.data.playback?.state ?? (autoPlay ? "playing" : "paused");
       status.currentSource = source;
+      activeSourceProvider = options.resolved?.provider;
       playback.setDuration(dur);
-      playback.setPlaying(autoPlay);
+      playback.setPlaying(status.state === "playing");
+      if (result.data.playback) {
+        status.speed = result.data.playback.speed;
+        status.position = options.transitionResult
+          ? playback.getCurrentTime()
+          : playback.setCurrentTime(result.data.playback.position, { force: true });
+        media.updateLyricIndex(status.position + status.lyricOffsetMs);
+      } else if (options.startPosition != null) {
+        status.position = playback.setCurrentTime(options.startPosition, { force: true });
+      }
+      if (revision !== intentRevision) {
+        status.trackLoading = false;
+        if (playRequested && status.state === "paused") await play();
+        else if (playRequested === false && status.state === "playing") await pause();
+      }
+      if (
+        pending.ended !== undefined &&
+        pending.ended === result.data.generation &&
+        token === loadToken
+      ) {
+        status.trackLoading = false;
+        void handleEvent({ type: "ended", generation: pending.ended });
+      }
       return { ok: true, track: enriched };
     }
     status.state = "idle";
     lyricLoader.loadForTrack(null);
     if (result.error && !options.suppressErrorToast) handleError(result.error);
-    return { ok: false, error: result.error };
+    return { ok: false, error: result.error, httpStatus: result.httpStatus };
   } finally {
+    if (pendingLoad === pending) pendingLoad = undefined;
     if (token === loadToken) status.trackLoading = false;
   }
 };
-
-/** 创建音源重试状态 */
-const createSourceRetryState = (): SourceRetryState => ({
-  skipOfficialOnline: false,
-  skippedPluginIds: new Set<string>(),
-});
-
-/**
- * 根据当前重试状态解析音源
- * @param track - 要解析的 Track
- * @param retry - 当前重试状态
- */
-const resolveTrackSourceWithRetry = (
-  track: Track,
-  retry: SourceRetryState,
-): Promise<ResolvedTrackSource | null> =>
-  resolveTrackSource(track, {
-    skipOfficialOnline: retry.skipOfficialOnline,
-    skipPluginIds: [...retry.skippedPluginIds],
-  });
 
 /**
  * 记录可继续兜底的音源失败
@@ -221,6 +291,14 @@ const markRetryableSourceFailure = (
   resolved: ResolvedTrackSource,
   retry: SourceRetryState,
 ): boolean => {
+  if (resolved.provider === "download" && !retry.skipDownloaded) {
+    retry.skipDownloaded = true;
+    return true;
+  }
+  if (resolved.provider === "cache" && !retry.skipCache) {
+    retry.skipCache = true;
+    return true;
+  }
   if (resolved.provider === "official" && !retry.skipOfficialOnline) {
     retry.skipOfficialOnline = true;
     return true;
@@ -232,55 +310,98 @@ const markRetryableSourceFailure = (
   return false;
 };
 
-const shouldSuppressLoadError = (resolved: ResolvedTrackSource): boolean =>
-  resolved.provider === "official" || resolved.provider === "plugin";
+/**
+ * 判断媒体地址被拒绝后是否可以重新取址，流媒体服务器仅在认证失效时刷新会话
+ * @param track - 正在播放的歌曲
+ * @param failure - 播放失败或媒体响应状态
+ * @returns 是否允许为当前来源刷新地址
+ */
+const canRefreshUrl = (track: Track, failure: { error?: string; httpStatus?: number }): boolean => {
+  if (track.source === "local") return false;
+  if (track.source === "streaming") return failure.httpStatus === 401;
+  return (
+    failure.error === ErrorCode.MEDIA_URL_EXPIRED ||
+    failure.httpStatus === 401 ||
+    failure.httpStatus === 403
+  );
+};
 
 /**
- * 解析并加载 Track，遇到可兜底的音源失败时继续尝试下一个来源
- * @param track - 要加载的 Track
- * @param context - 本次播放的来源上下文
- * @param autoPlay - 是否自动播放
- * @param shouldContinue - 竞态检查，返回 false 时放弃本轮加载
- * @param retryOnAnyFailure - 是否对任意加载失败继续换源
+ * 在当前播放请求内依次尝试可用的歌曲来源
+ * @param track - 待播放的歌曲
+ * @param options - 本次加载的上下文、起点和已尝试来源
+ * @returns 加载结果或被新操作取代的状态
  */
 const loadTrackSourceWithFallback = async (
   track: Track,
-  context: PlaybackContext | undefined,
-  autoPlay: boolean,
-  shouldContinue: () => boolean,
-  retryOnAnyFailure = false,
-  initialResolved?: ResolvedTrackSource | null,
+  options: LoadRuntimeOptions & {
+    failedProvider?: ResolvedTrackSource["provider"];
+    refreshing?: boolean;
+  } = {},
 ): Promise<LoadSourceResult> => {
-  const retry = createSourceRetryState();
-  let firstTry = initialResolved ?? null;
+  const token = trackToken;
+  const retry: SourceRetryState = {
+    skipDownloaded: options.failedProvider === "download",
+    skipCache: options.failedProvider === "cache",
+    skipOfficialOnline: false,
+    skippedPluginIds: new Set(),
+  };
+  let initial = options.resolved;
+  let refreshed = options.refreshing ?? false;
+  let startPosition = options.startPosition;
+  let lastFailure: LoadSourceResult | undefined;
   while (true) {
-    const usingInitial = firstTry !== null;
-    const resolved = firstTry ?? (await resolveTrackSourceWithRetry(track, retry));
-    firstTry = null;
-    if (!shouldContinue()) return { status: "cancelled" };
-    if (!resolved) return { status: "unresolved" };
-    const result = await load(resolved.source, autoPlay, track, {
-      suppressErrorToast: usingInitial || shouldSuppressLoadError(resolved),
-      context,
-      downloaded: resolved.provider === "download",
+    useStatusStore().trackLoading = true;
+    let resolutionError: string | undefined;
+    const preparedId = initial ? options.preparedId : undefined;
+    const transitionResult = initial ? options.transitionResult : undefined;
+    const resolved =
+      initial ??
+      (await resolveTrackSource(track, {
+        silent: true,
+        onError: (error) => {
+          resolutionError = error;
+        },
+        skipDownloaded: retry.skipDownloaded,
+        skipCache: retry.skipCache,
+        skipOfficialOnline: retry.skipOfficialOnline,
+        skipPluginIds: [...retry.skippedPluginIds],
+      }));
+    initial = undefined;
+    if (token !== trackToken) return { status: "cancelled" };
+    if (!resolved) return lastFailure ?? { status: "unresolved", error: resolutionError };
+    const result = await load(resolved.source, playRequested ?? true, track, {
+      ...options,
+      resolved,
+      preparedId,
+      transitionResult,
+      startPosition,
+      suppressErrorToast: true,
     });
-    if (!shouldContinue()) return { status: "cancelled" };
-    // 预载 URL 可能已经过期，非本地来源失败后重新解析一次最新地址
+    if (token !== trackToken) return { status: "cancelled" };
+    if (result.ok) return { status: "loaded", source: resolved };
+    lastFailure = {
+      status: "failed",
+      error:
+        result.error === ErrorCode.MEDIA_URL_EXPIRED ? ErrorCode.PLAYBACK_FAILED : result.error,
+    };
+    // 流媒体首次加载的认证刷新由主进程负责
     if (
-      usingInitial &&
-      !result.ok &&
-      resolved.provider !== "local" &&
-      resolved.provider !== "download" &&
-      resolved.provider !== "cache"
+      !refreshed &&
+      (track.source !== "streaming" || result.position !== undefined) &&
+      canRefreshUrl(track, result)
     ) {
+      refreshed = true;
+      startPosition = result.position ?? startPosition;
+      sourceRecovery = { token, position: startPosition ?? 0, succeeded: true };
       continue;
     }
-    const canRetry =
-      !result.ok &&
-      (retryOnAnyFailure || Boolean(result.error && isSkippableError(result.error))) &&
-      markRetryableSourceFailure(resolved, retry);
-    if (canRetry) continue;
-    return { status: "loaded", result, resolved };
+    if (
+      !result.error ||
+      !isSkippableError(result.error) ||
+      !markRetryableSourceFailure(resolved, retry)
+    )
+      return lastFailure;
   }
 };
 
@@ -289,185 +410,281 @@ const loadTrackSourceWithFallback = async (
  * 乐观更新：立即显示歌曲信息，快速切歌时只有最后一次 load 生效
  * @param track - 要播放的 Track，为 null 时忽略
  * @param context - 本次播放的来源上下文
+ * @param autoPlay - 是否自动播放，暂停态恢复（如源失效跳曲）时传 false，全程不发声
+ * @param options - 可选的预载交接、重播标记和播放起点
  */
-const loadTrack = async (track: Track | null, context?: PlaybackContext): Promise<void> => {
+const loadTrack = async (
+  track: Track | null,
+  context?: PlaybackContext,
+  autoPlay = true,
+  options: LoadRuntimeOptions & { restart?: boolean } = {},
+): Promise<void> => {
   if (!track) return;
-  // Fuck DJ Mode
+  // 跳过指定关键词歌曲
   const settings = useSettingsStore();
-  if (settings.preset.fuckDjMode && shouldSkipDjTrack(track)) {
-    await nextTrack();
+  if (
+    (settings.preset.fuckDjMode && shouldSkipDjTrack(track)) ||
+    (settings.preset.skipKeywordsSongs &&
+      shouldSkipKeywordTrack(track, settings.preset.skipTrackKeywords))
+  ) {
+    await nextTrack(autoPlay);
     return;
   }
-  const myToken = ++trackToken;
+  const myToken = invalidatePlaybackOperation();
+  const { transitionResult, restart } = options;
+  playRequested = autoPlay;
+  stoppedByUser = false;
+  activeSourceProvider = undefined;
+  lastFailureGeneration = undefined;
   // 消费预载结果
-  const preloaded = consumePreloadedTrack(track);
+  const preloaded = transitionResult ? null : consumePreloadedTrack(track);
   // 乐观更新
   const media = useMediaStore();
   media.setTrack(track);
   media.setPlaybackContext(context);
   lyricLoader.beginLoad();
-  resetForLoad(track.duration ?? 0);
-  void window.api.player.stop();
-  // 是否可跳曲
-  let shouldSkip = false;
+  resetForLoad(track.duration ?? 0, transitionResult?.data?.playback);
+  // 已准备的槽位由原生 load 接管；提前 stop 会连同备用槽一起释放
+  if (!transitionResult && !preloaded?.preparedId) void window.api.player.stop();
+  const status = useStatusStore();
   try {
-    const loaded = await loadTrackSourceWithFallback(
-      track,
+    const loaded = await loadTrackSourceWithFallback(track, {
+      ...options,
       context,
-      true,
-      () => myToken === trackToken,
-      false,
-      preloaded?.source,
-    );
+      resolved: options.resolved ?? preloaded?.source ?? undefined,
+      preparedId: preloaded?.preparedId,
+    });
     if (loaded.status === "cancelled") return;
+    if (loaded.status === "loaded") {
+      void useHistoryStore().record(track);
+      if (loaded.source.cacheRequest) cacheScheduler.schedule(track.id, loaded.source.cacheRequest);
+      scheduleNextTrackPreload();
+      return;
+    }
     if (loaded.status === "unresolved") {
-      const status = useStatusStore();
       status.currentSource = null;
       status.state = "idle";
       void window.api.player.stop();
       useMediaStore().setLyric(null, null);
-      shouldSkip = true;
-    } else {
-      const { result, resolved } = loaded;
-      if (!result.ok && result.error && isSkippableError(result.error)) {
-        handleError(result.error);
-        shouldSkip = true;
-      } else if (result.ok) {
-        // 用户主动触发的成功播放记入历史；initPlayer 的恢复路径走 load() 不经此处
-        void useHistoryStore().record(track);
-        if (resolved.cacheRequest) {
-          cacheScheduler.schedule(track.id, resolved.cacheRequest);
-        }
-        scheduleNextTrackPreload();
-      } else if (result.error) {
-        handleError(result.error);
-      }
+    }
+    if (loaded.error && !restart && isSkippableError(loaded.error)) {
+      await skipOnFailure(myToken, autoPlay);
+    } else if (loaded.error) {
+      handleError(loaded.error);
     }
   } finally {
-    if (myToken === trackToken) {
-      const status = useStatusStore();
-      if (shouldSkip || status.state !== "playing") {
-        status.trackLoading = false;
-      }
-    }
+    if (myToken === trackToken) status.trackLoading = false;
   }
-  if (shouldSkip) await skipOnFailure(myToken, () => trackToken);
 };
 
 /**
  * 热替换当前播放
  * 切换在线音质、或在线 URL 过期时调用：重新解析 URL 并从当前进度续播
- * @param forcePlay - 重载后强制播放
- * @returns 是否完成（成功或被更新的加载接管）；解析/加载失败返回 false，调用方据此决定是否跳曲
+ * @param forcePlay - 指定重载后的播放意图
+ * @param position - 换源后恢复的展示位置
+ * @param failedProvider - 应跳过的损坏磁盘音源类型
+ * @param restart - 是否为新一轮单曲重播
+ * @returns 是否成功加载或由新的播放操作接管
  */
-export const reloadCurrentTrack = async (forcePlay?: boolean): Promise<boolean> => {
+export const reloadCurrentTrack = async (
+  forcePlay?: boolean,
+  position = Math.round(playback.getCurrentTime()),
+  failedProvider?: ResolvedTrackSource["provider"],
+  restart = false,
+): Promise<boolean> => {
   const media = useMediaStore();
   const track = media.track;
   if (!track || track.source === "local") return false;
   const status = useStatusStore();
-  const shouldPlay = forcePlay ?? status.isPlaying;
-  const resumePosition = Math.round(playback.getCurrentTime());
+  playRequested = forcePlay ?? (status.trackLoading ? playRequested : status.isPlaying) ?? false;
   // 抢占加载令牌，与 loadTrack 互相取消
-  const myToken = ++trackToken;
+  invalidatePlaybackOperation();
+  invalidateNextTrackPreload();
   // resolveTrackSource 联网解析较慢，先置加载态，让播放键立即给出反馈
   status.trackLoading = true;
-  const loaded = await loadTrackSourceWithFallback(
-    track,
-    media.playbackContext,
-    false,
-    () => myToken === trackToken,
-    true,
-  );
+  const loaded = await loadTrackSourceWithFallback(track, {
+    context: media.playbackContext,
+    startPosition: position,
+    failedProvider,
+    preservePlayback: !restart,
+    refreshing: true,
+  });
   // 被更新的加载接管：由它负责结果，不算本次失败
   if (loaded.status === "cancelled") return true;
-  if (loaded.status === "unresolved") {
+  if (loaded.status !== "loaded") {
     status.trackLoading = false;
+    if (loaded.error === ErrorCode.LOAD_SUPERSEDED) return false;
+    // 单纯取址失败时旧流可能仍在播放
+    if (loaded.status === "failed") {
+      status.state = "paused";
+      playback.setPlaying(false);
+      status.position = playback.setCurrentTime(position, { force: true });
+    }
+    handleError(loaded.error ?? ErrorCode.PLAYBACK_FAILED);
     return false;
   }
-  if (!loaded.result.ok) return false;
-  if (resumePosition > 0) await seek(resumePosition);
-  if (shouldPlay) await play();
-  if (loaded.resolved.cacheRequest) {
-    cacheScheduler.schedule(track.id, loaded.resolved.cacheRequest);
-  }
+  if (loaded.source.cacheRequest) cacheScheduler.schedule(track.id, loaded.source.cacheRequest);
+  scheduleNextTrackPreload();
   return true;
 };
 
-/** 同一首歌因源失效连续重载的次数，换歌时归零 */
-let sourceRecoveryCount = 0;
-/** sourceRecoveryCount 对应的 track id */
-let sourceRecoveryTrackId: string | null = null;
+/** 同一次故障只恢复一次，直到新音源实际推进 */
+let sourceRecovery: { token: number; position: number; succeeded?: boolean } | null = null;
+let lastFailureGeneration: number | undefined;
 
 /**
- * 源失效恢复
- * 重载一次后仍失败则放弃跳曲
+ * 确认音频输出实际推进后重置连续失败预算
+ * @param position - 引擎当前的播放位置
+ * @param previousPosition - 上次应用的播放位置
  */
-export const recoverFromSourceFailure = async (): Promise<void> => {
-  const track = useMediaStore().track;
-  if (!track) return;
-  // 本地文件源失效（文件被删/磁盘错误）没有重载意义，直接跳曲
-  if (track.source === "local") {
-    await nextTrack();
-    return;
-  }
-  if (sourceRecoveryTrackId !== track.id) {
-    sourceRecoveryTrackId = track.id;
-    sourceRecoveryCount = 0;
-  }
-  // 最多重载一次
-  if (sourceRecoveryCount >= 1) {
-    sourceRecoveryCount = 0;
-    await nextTrack();
-    return;
-  }
-  sourceRecoveryCount++;
-  // 重载失败（重新解析的 URL 仍失效 / 加载报错，且不会再有 sourceError 兜底）→ 立即跳曲
-  const ok = await reloadCurrentTrack(true);
-  if (!ok) {
-    sourceRecoveryCount = 0;
-    await nextTrack();
+export const confirmPlaybackProgress = (position: number, previousPosition: number): void => {
+  if (position > previousPosition) consecutiveFailures = 0;
+  if (
+    sourceRecovery?.token === trackToken &&
+    sourceRecovery.succeeded &&
+    position > sourceRecovery.position
+  ) {
+    sourceRecovery = null;
   }
 };
 
-/** 是否正在执行冷启动恢复上次播放 */
-let isRestoringLastTrack = false;
-/** 冷启动恢复期间用户是否请求了播放 */
-let pendingPlayAfterRestore = false;
+/**
+ * 暂存先于加载或交接响应到达的曲尾，由所属操作结算
+ * @param generation - 发出曲尾事件的原生代次
+ */
+export const deferTrackEnd = (generation?: number): void => {
+  if (activeTransition?.token === trackToken)
+    activeTransition.ended = { type: "ended", generation };
+  else if (pendingLoad) pendingLoad.ended = generation;
+};
+
+/** 是否还有意图进入自然结束后的下一次播放 */
+export const shouldContinuePlayback = (): boolean => playRequested !== false;
+
+/**
+ * 按真实的输入故障恢复本曲或执行队列的单曲失败策略
+ * @param failure - 原生失败分类、位置与代次
+ * @param restart - 此故障是否由本曲重播命令触发
+ * @returns 是否已恢复同一播放请求
+ */
+export const recoverFromSourceFailure = async (
+  failure: Omit<PlaybackFailure, "generation"> & { generation?: number },
+  restart = false,
+): Promise<boolean> => {
+  const track = useMediaStore().track;
+  const status = useStatusStore();
+  if (!track || stoppedByUser) return false;
+  if (status.trackLoading) {
+    if (pendingLoad && failure.generation !== undefined)
+      pendingLoad.failure = { ...failure, generation: failure.generation };
+    return false;
+  }
+  if (failure.generation !== undefined) {
+    if (failure.generation === lastFailureGeneration) return false;
+    lastFailureGeneration = failure.generation;
+  }
+  const wasPlaying = playRequested ?? (restart || status.isPlaying);
+  if (failure.generation !== undefined) {
+    status.state = "paused";
+    playback.setPlaying(false);
+    status.position = playback.setCurrentTime(failure.position, { force: true });
+  }
+  const error = failure.error;
+  const brokenDiskSource =
+    (activeSourceProvider === "cache" || activeSourceProvider === "download") &&
+    isSkippableError(error)
+      ? activeSourceProvider
+      : undefined;
+  const canReload = brokenDiskSource || canRefreshUrl(track, failure);
+  const position = failure.position;
+  const progressed =
+    failure.generation !== undefined &&
+    sourceRecovery?.succeeded &&
+    position > sourceRecovery.position;
+  if (canReload && (sourceRecovery?.token !== trackToken || progressed)) {
+    const pending = reloadCurrentTrack(wasPlaying, position, brokenDiskSource, restart);
+    const recovery: NonNullable<typeof sourceRecovery> = { token: trackToken, position };
+    sourceRecovery = recovery;
+    recovery.succeeded = await pending;
+    return recovery.succeeded && recovery.token === trackToken;
+  }
+  if (
+    failure.generation !== undefined &&
+    status.repeatMode !== "one" &&
+    wasPlaying &&
+    isSkippableError(error)
+  ) {
+    await skipOnFailure(trackToken);
+  } else {
+    handleError(error === ErrorCode.MEDIA_URL_EXPIRED ? ErrorCode.PLAYBACK_FAILED : error);
+  }
+  return false;
+};
 
 /** 恢复播放 */
 export const play = async (): Promise<void> => {
   const status = useStatusStore();
-  if (isRestoringLastTrack) {
-    pendingPlayAfterRestore = true;
+  const revision = ++intentRevision;
+  playRequested = true;
+  stoppedByUser = false;
+  if (status.trackLoading) return;
+  const recoveryFailed = sourceRecovery?.token === trackToken && sourceRecovery.succeeded === false;
+  if (
+    (status.state === "stopped" || status.state === "idle" || recoveryFailed) &&
+    status.currentTrack
+  ) {
+    const position = status.position < status.duration ? status.position : 0;
+    await loadTrack(status.currentTrack, status.currentPlaybackContext, true, {
+      startPosition: position || undefined,
+    });
     return;
   }
-  if ((status.state === "stopped" || status.state === "idle") && status.currentTrack) {
-    const memoryPos = status.position;
-    await loadTrack(status.currentTrack, status.currentPlaybackContext);
-    if (useSettingsStore().system.player.rememberLastTrack && memoryPos > 0) {
-      await seek(memoryPos);
-    }
-    return;
-  }
+  const token = trackToken;
   const prev = status.state;
   status.state = "playing";
   playback.setPlaying(true);
   const result = await window.api.player.play();
+  if (token !== trackToken || revision !== intentRevision) return;
   if (!result.success) {
     status.state = prev;
-    playback.setPlaying(false);
-    handleError(result.error ?? "UNKNOWN");
+    playback.setPlaying(prev === "playing");
+    await recoverFromSourceFailure({
+      error: result.error ?? ErrorCode.UNKNOWN,
+      httpStatus: result.httpStatus,
+      position: status.position,
+    });
+  }
+};
+
+/** 自然结束后重播当前歌曲，流媒体重新取址并建立独立会话 */
+export const restartCurrentTrack = async (): Promise<void> => {
+  const media = useMediaStore();
+  const track = media.track;
+  if (!track || !shouldContinuePlayback()) return;
+  if (track.source === "streaming") {
+    await loadTrack(track, media.playbackContext, true, { restart: true });
+    return;
+  }
+  const seeking = seek(0, true);
+  const token = trackToken;
+  if (!(await seeking) || token !== trackToken || !shouldContinuePlayback()) return;
+  const result = await window.api.player.play();
+  if (token !== trackToken || !shouldContinuePlayback()) return;
+  if (result.success) {
+    useStatusStore().state = "playing";
+    playback.setPlaying(true);
+  } else {
+    await recoverFromSourceFailure(
+      { error: result.error ?? ErrorCode.UNKNOWN, httpStatus: result.httpStatus, position: 0 },
+      true,
+    );
   }
 };
 
 /** 切换播放/暂停 */
 export const togglePlay = (): void => {
   const status = useStatusStore();
-  if (isRestoringLastTrack) {
-    pendingPlayAfterRestore = !pendingPlayAfterRestore;
-    return;
-  }
-  if (status.isPlaying) {
+  if (status.trackLoading ? playRequested : status.isPlaying) {
     pause();
   } else {
     play();
@@ -476,23 +693,41 @@ export const togglePlay = (): void => {
 
 /** 暂停播放 */
 export const pause = async (): Promise<void> => {
+  const intent = playRequested;
+  playRequested = false;
+  const revision = ++intentRevision;
+  const token = trackToken;
   const status = useStatusStore();
   const prev = status.state;
   status.state = "paused";
   playback.setPlaying(false);
   const result = await window.api.player.pause();
-  if (!result.success) {
+  if (!result.success && token === trackToken && revision === intentRevision) {
+    playRequested = intent;
     status.state = prev;
-    playback.setPlaying(true);
+    playback.setPlaying(prev === "playing");
   }
+};
+
+/** 作废在途加载和交接，防止迟到响应覆盖用户的新操作。 */
+export const invalidatePlaybackOperation = (): number => {
+  loadToken++;
+  pendingLoad = undefined;
+  useStatusStore().transitioning = false;
+  return ++trackToken;
 };
 
 /** 停止播放并重置进度 */
 export const stop = async (): Promise<void> => {
+  playRequested = false;
+  stoppedByUser = true;
+  activeSourceProvider = undefined;
+  const token = invalidatePlaybackOperation();
+  invalidateNextTrackPreload();
   const status = useStatusStore();
-  resetSeek();
   status.trackLoading = false;
   const result = await window.api.player.stop();
+  if (token !== trackToken) return;
   if (result.success) {
     status.state = "stopped";
     status.position = 0;
@@ -500,18 +735,105 @@ export const stop = async (): Promise<void> => {
   }
 };
 
-/** 原生 Siri 已开始播放时，只取消网页旧任务，不触碰正在播放的音源。 */
-export const adoptNativePlayback = (): void => {
-  loadToken++;
-  trackToken++;
-  resetSeek();
-  consecutiveFailures = 0;
-  abLoop.reset();
-  cacheScheduler.cancel();
+/**
+ * seek 目标位置（毫秒），非 null 表示正在 seek，
+ * 后端推送的 position 必须接近此值才会被接受
+ */
+let seekTarget: number | null = null;
+
+/**
+ * 判断后端推送的 position 是否已到达 seek 目标附近
+ * @param position - 后端推送的播放位置（毫秒）
+ * @returns 是否已到达 seek 目标
+ */
+export const hasReachedSeekTarget = (position: number): boolean => {
+  if (seekTarget === null) return true;
+  // 容差：后端推送的位置在 seek 目标 ±1s 内视为已到达
+  if (Math.abs(position - seekTarget) < 1000) {
+    seekTarget = null;
+    playback.setSeeking(false);
+    return true;
+  }
+  return false;
+};
+
+/** 当前是否正在 seek */
+export const isSeeking = (): boolean => seekTarget !== null;
+
+/**
+ * 跳转到指定播放位置
+ * @param posMs - 目标位置（毫秒）
+ * @param restartRound - 是否为单曲循环开启新的统计轮次
+ * @returns 当前请求是否已直接定位或换源定位成功
+ */
+export const seek = async (posMs: number, restartRound = false): Promise<boolean> => {
   const status = useStatusStore();
-  status.trackLoading = false;
-  status.currentSource = null;
-  status.fmMode = false;
+  // 歌曲加载中 seek 无意义：引擎此刻没有可 seek 的解码线程，
+  // 且 seekTarget 残留会让加载完成后的 position 推送被持续丢弃
+  if (status.trackLoading) return false;
+  const token = invalidatePlaybackOperation();
+  const previousPosition = status.position;
+  // 先冻结插值，再写入位置
+  playback.setSeeking(true);
+  status.position = posMs;
+  playback.setCurrentTime(posMs);
+
+  // 设置 seek 目标，屏蔽旧 position 推送
+  seekTarget = posMs;
+
+  const result = await (restartRound
+    ? window.api.player.seek(posMs, true)
+    : window.api.player.seek(posMs));
+  if (token !== trackToken) return false;
+  if (result.success) {
+    status.position = posMs;
+    playback.setCurrentTime(posMs);
+    return true;
+  }
+  seekTarget = null;
+  playback.setSeeking(false);
+  status.position = playback.setCurrentTime(previousPosition, { force: true });
+  if (result.error !== ErrorCode.LOAD_SUPERSEDED) {
+    return recoverFromSourceFailure(
+      { error: result.error ?? ErrorCode.UNKNOWN, position: posMs, httpStatus: result.httpStatus },
+      restartRound,
+    );
+  }
+  return false;
+};
+
+/**
+ * 获取当前活跃音频输出设备的 ID
+ * 若用户锁定了特定设备，返回该设备 ID；若跟随系统默认，返回当前默认设备的 ID
+ */
+export const getActiveDeviceId = (): string | null => {
+  const settings = useSettingsStore();
+  if (settings.player.outputDevice) {
+    return settings.player.outputDevice;
+  }
+  const defaultDevice = useStatusStore().outputDevices.find((device) => device.isDefault);
+  return defaultDevice?.id ?? null;
+};
+
+/**
+ * 为当前活跃设备恢复已保存的音量
+ * 若开启了独立记忆且该设备有记录，恢复并下发；若为新设备，则将当前音量保存为初始记忆
+ */
+export const applySavedVolumeForActiveDevice = async (): Promise<void> => {
+  const settings = useSettingsStore();
+  if (!settings.player.rememberDeviceVolume) return;
+  const activeId = getActiveDeviceId();
+  if (!activeId) return;
+
+  const savedVolume = getDeviceVolume(activeId);
+  const status = useStatusStore();
+  if (savedVolume !== null) {
+    if (Math.abs(savedVolume - status.volume) > 0.001) {
+      await setVolume(savedVolume);
+    }
+  } else {
+    setDeviceVolume(activeId, status.volume);
+  }
 };
 
 /**
@@ -522,6 +844,11 @@ export const setVolume = async (vol: number): Promise<void> => {
   const result = await window.api.player.setVolume(vol);
   if (result.success) {
     useStatusStore().volume = vol;
+    const settings = useSettingsStore();
+    if (settings.player.rememberDeviceVolume) {
+      const activeId = getActiveDeviceId();
+      if (activeId) setDeviceVolume(activeId, vol);
+    }
   }
 };
 
@@ -572,19 +899,30 @@ export const switchDevice = async (deviceId: string | null): Promise<void> => {
   const pauseBeforeSwitch =
     settings.player.pauseOnDeviceSwitch && useStatusStore().state === "playing";
   const result = await window.api.player.setOutputDevice(deviceId, pauseBeforeSwitch);
-  if (result.success) settings.player.outputDevice = deviceId;
+  if (result.success) {
+    settings.player.outputDevice = deviceId;
+    if (settings.player.rememberDeviceVolume) {
+      await applySavedVolumeForActiveDevice();
+    }
+  }
 };
 
+/** 列表播放选项 */
+export interface PlayFromOptions {
+  /** 省略时顺序模式从首曲开始、随机模式随机选曲 */
+  startIndex?: number;
+  /** 队列中曲目共用的播放来源上下文 */
+  context?: PlaybackContext;
+}
+
 /**
- * 设置队列并从指定位置开始播放
+ * 设置队列并开始播放，未指定起点时遵循随机模式
  * @param items - 歌曲列表
- * @param startIndex - 起始播放位置，默认 0
- * @param context - 队列中曲目共用的播放来源上下文
+ * @param options - 起始位置和播放来源选项
  */
 export const playFrom = async (
   items: readonly Track[],
-  startIndex = 0,
-  context?: PlaybackContext,
+  { startIndex, context }: PlayFromOptions = {},
 ): Promise<void> => {
   if (items.length === 0) return;
   const status = useStatusStore();
@@ -592,7 +930,9 @@ export const playFrom = async (
   // 退出特殊模式
   status.heartMode = false;
   status.fmMode = false;
-  const idx = Math.max(0, Math.min(startIndex, items.length - 1));
+  const start =
+    startIndex ?? (status.shuffleMode === "on" ? Math.floor(Math.random() * items.length) : 0);
+  const idx = Math.max(0, Math.min(start, items.length - 1));
   const isSameTrack = media.track?.id === items[idx]?.id;
   queue.setQueue(items, context);
   status.playIndex = idx;
@@ -614,17 +954,19 @@ const resumeAfterTagWrite = async (
   wasPlaying: boolean,
 ): Promise<void> => {
   if (!track.path) return;
-  const myToken = ++trackToken;
+  const myToken = invalidatePlaybackOperation();
+  invalidateNextTrackPreload();
   useMediaStore().setTrack(track);
   lyricLoader.beginLoad();
   const result = await load(track.path, false, track);
   if (myToken !== trackToken || !result.ok) return;
   if (resumeMs > 0) await seek(resumeMs);
   if (wasPlaying) await play();
+  scheduleNextTrackPreload();
 };
 
 /**
- * 写入本地文件标签并同步各处缓存。
+ * 写入本地文件标签并同步各处缓存
  * 目标包含当前播放曲时：记录进度 → 停止释放文件句柄 → 写入 → 重载并恢复进度
  * @param edits - 标签编辑请求（按文件路径）
  * @returns 逐项写入结果；IPC 层失败时返回 null
@@ -643,7 +985,7 @@ export const saveTrackTags = async (edits: TagEditRequest[]): Promise<TagWriteOu
     resumeMs = Math.round(playback.getCurrentTime());
     wasPlaying = status.isPlaying;
     // Windows 下引擎持有文件句柄，必须先停止才能写入
-    await window.api.player.stop();
+    await stop();
   }
 
   const result = await window.api.library.writeTags(edits);
@@ -671,7 +1013,7 @@ export const saveTrackTags = async (edits: TagEditRequest[]): Promise<TagWriteOu
 
 /**
  * 进入心动模式：用智能推荐列表替换队列并从头播放
- * @param tracks - 网易云智能推荐曲目
+ * @param tracks - NCM 智能推荐曲目
  */
 export const playHeartMode = async (tracks: readonly Track[]): Promise<void> => {
   if (tracks.length === 0) return;
@@ -719,13 +1061,14 @@ export const dislikeFmTrack = async (): Promise<void> => {
 
 /**
  * 播放下一首
+ * @param autoPlay - 是否自动播放
  */
-export const nextTrack = async (): Promise<void> => {
+export const nextTrack = async (autoPlay = true): Promise<void> => {
   const status = useStatusStore();
   // 私人 FM
   if (status.fmMode) {
     const next = await fm.next();
-    if (next) await loadTrack(next);
+    if (next) await loadTrack(next, undefined, autoPlay);
     return;
   }
   if (queue.queueLength.value === 0) return;
@@ -741,7 +1084,149 @@ export const nextTrack = async (): Promise<void> => {
   } else {
     status.playIndex++;
   }
-  await loadTrack(status.currentTrack, status.currentPlaybackContext);
+  await loadTrack(status.currentTrack, status.currentPlaybackContext, autoPlay);
+};
+
+/** 当前曲目是否已提交原生曲目交接 */
+export const isSmartTransitionActive = (): boolean => activeTransition?.token === trackToken;
+
+/** 请求原生撤回在途交接，已完成的交接仍按原生结果同步 */
+export const cancelPendingTransition = (): void => {
+  if (activeTransition?.token === trackToken) {
+    void window.api.player.cancelPrepared(activeTransition.id).catch(console.warn);
+  }
+};
+
+/**
+ * 按过渡设置交接备用槽位
+ * @param positionMs - 当前曲目的展示位置
+ * @param preparedId - 后台通知对应的槽位，用于拒绝迟到通知
+ * @param endPositionMs - 后台确认的当前曲目有效终点
+ */
+export const trySmartTransition = async (
+  positionMs: number,
+  preparedId?: string,
+  endPositionMs?: number,
+): Promise<void> => {
+  const settings = useSettingsStore();
+  const status = useStatusStore();
+  if (
+    activeTransition ||
+    !status.isPlaying ||
+    status.trackLoading ||
+    status.fmMode ||
+    status.repeatMode === "one" ||
+    status.abLoop.enable ||
+    autoClose.shouldStopAfterCurrentTrack()
+  ) {
+    return;
+  }
+  const gapless = settings.player.transitionMode === "none";
+  const remainingMs = (gapless ? status.duration : (endPositionMs ?? status.duration)) - positionMs;
+  const remainingWallMs = remainingMs / Math.max(status.speed, 0.1);
+  if (
+    !Number.isFinite(remainingWallMs) ||
+    remainingWallMs >
+      (settings.player.transitionMode === "automix"
+        ? AUTOMIX_LOOKAHEAD_MS
+        : TRANSITION_LOOKAHEAD_MS[gapless ? "standard" : settings.player.transitionPreference]) ||
+    remainingWallMs <= 0 ||
+    (!gapless && remainingWallMs < 1000)
+  )
+    return;
+  const candidate = getNextTrackCandidate({
+    playIndex: status.playIndex,
+    queue: queue.queue.value,
+    fmMode: status.fmMode,
+    fuckDjMode: settings.preset.fuckDjMode,
+    skipKeywordsSongs: settings.preset.skipKeywordsSongs,
+    skipTrackKeywords: settings.preset.skipTrackKeywords,
+    shuffleMode: status.shuffleMode,
+  });
+  if (!candidate) return;
+  const slot = peekPreparedTrack(candidate.track);
+  const autoMix = settings.player.transitionMode === "automix" && slot?.autoMixStartMs != null;
+  const transitionModeArg: PlaybackTransitionMode | undefined = autoMix
+    ? "automix"
+    : gapless
+      ? "gapless"
+      : undefined;
+  // 不适合 AutoMix 的曲目对按设置改用交叉过渡，关闭时交给曲尾正常切歌
+  if (
+    (!autoMix &&
+      settings.player.transitionMode === "automix" &&
+      !settings.player.automixCrossfadeFallback) ||
+    (autoMix && (Math.abs(status.speed - 1) >= 0.0001 || status.pitch !== 0)) ||
+    (!autoMix &&
+      !gapless &&
+      remainingWallMs > TRANSITION_LOOKAHEAD_MS[settings.player.transitionPreference])
+  )
+    return;
+  const prepared = beginPreparedTransition(candidate.track, preparedId, positionMs);
+  if (!prepared?.preparedId || !prepared.source) return;
+  const shouldLog = lastLoggedTransitionId !== prepared.preparedId;
+  if (shouldLog) lastLoggedTransitionId = prepared.preparedId;
+  const oldIndex = status.playIndex;
+  const oldTrackId = status.currentTrack?.id;
+  const token = trackToken;
+  const transition: ActiveTransition = { id: prepared.preparedId, token };
+  activeTransition = transition;
+  let committed: LoadResult | undefined;
+  try {
+    const result = await window.api.player.transitionPrepared(
+      prepared.preparedId,
+      prepared.source.source,
+      remainingMs / Math.max(status.speed, 0.1),
+      settings.player.transitionPreference,
+      {
+        meta: candidate.track,
+        context: status.currentPlaybackContext,
+        autoPlay: true,
+      },
+      ...(transitionModeArg ? [transitionModeArg] : []),
+    );
+    if (token !== trackToken) return;
+    if (!result.success || !result.data) {
+      if (shouldLog) {
+        console.warn(
+          "[player:transition] 未能完成曲目交接，等待正常切歌",
+          result.error ?? "备用槽位未命中或播放器状态已变化",
+        );
+      }
+      if (result.error) await nextTrack();
+      return;
+    }
+    if (
+      status.playIndex !== oldIndex ||
+      status.currentTrack?.id !== oldTrackId ||
+      queue.queue.value[candidate.index]?.id !== candidate.track.id
+    ) {
+      console.warn("[player:transition] 队列或预载槽位已变化，重新加载下一曲");
+      await nextTrack();
+      return;
+    }
+    onTrackEnded(false);
+    status.playIndex = candidate.index;
+    const loading = loadTrack(candidate.track, status.currentPlaybackContext, true, {
+      transitionResult: result,
+      resolved: prepared.source,
+    });
+    committed = result.data;
+    transition.token = trackToken;
+    await loading;
+  } finally {
+    activeTransition = undefined;
+    if (committed || token !== trackToken) finishPreparedTransition(prepared.preparedId);
+    else finishPreparedTransition(prepared.preparedId, prepared);
+    const ended = transition.ended;
+    if (
+      ended &&
+      transition.token === trackToken &&
+      (!committed || (ended.generation != null && ended.generation === committed.generation))
+    ) {
+      await handleEvent(ended);
+    }
+  }
 };
 
 /**
@@ -773,32 +1258,49 @@ export const prevTrack = async (): Promise<void> => {
 
 /** 队列播放结束，通知主进程停止并更新状态 */
 const onQueueEnded = async (): Promise<void> => {
+  const token = invalidatePlaybackOperation();
+  invalidateNextTrackPreload();
   const status = useStatusStore();
   status.trackLoading = false;
   playback.setPlaying(false);
   playback.reset();
   // 通知主进程停止音频引擎
   await window.api.player.stop();
+  if (token !== trackToken) return;
   status.state = "stopped";
   status.position = status.duration;
 };
 
-/** 同步播放模式到主进程 */
+/**
+ * 同步播放模式到主进程，特殊模式下回推实际生效的模式
+ * 私人 FM 持续播放且不随机，心动模式不随机
+ */
 const syncPlayMode = (): void => {
   const status = useStatusStore();
-  window.api.player.syncPlayMode(status.repeatMode, status.shuffleMode);
+  const shuffleLocked = status.heartMode || status.fmMode;
+  window.api.player.syncPlayMode(
+    status.fmMode ? "list" : status.repeatMode,
+    shuffleLocked ? "off" : status.shuffleMode,
+  );
 };
 
 /**
- * 设置循环模式
+ * 设置循环模式，开启单曲循环时撤回在途交接
  * @param mode - list（列表循环）、one（单曲循环）
  */
 export const setRepeatMode = (mode: RepeatMode): void => {
   const status = useStatusStore();
-  if (status.repeatMode === mode) return;
+  // 私人 FM 无循环，忽略切换并回推真实模式纠正系统媒体控件
+  if (status.fmMode) {
+    syncPlayMode();
+    return;
+  }
+  const changed = status.repeatMode !== mode;
   status.repeatMode = mode;
+  if (changed && mode === "one") cancelPendingTransition();
+  // 无变化时也回推：系统媒体控件可能请求了应用不支持的模式，需要把真实模式纠正回去
   syncPlayMode();
-  toast.info(i18n.global.t(`player.repeatMode.${mode}`), { icon: false });
+  if (changed) toast.info(i18n.global.t(`player.repeatMode.${mode}`), { icon: false });
 };
 
 /** 循环切换循环模式：list → one → list */
@@ -821,9 +1323,11 @@ export const toggleShuffleMode = (): void => {
  */
 export const setShuffleMode = (mode: ShuffleMode): void => {
   const status = useStatusStore();
-  // 心动模式下忽略
-  if (status.heartMode) return;
-  if (status.shuffleMode === mode) return;
+  // 心动 / 私人 FM 禁止随机、模式无变化时不必洗牌，但都要回推真实模式纠正系统媒体控件
+  if (status.heartMode || status.fmMode || status.shuffleMode === mode) {
+    syncPlayMode();
+    return;
+  }
   status.shuffleMode = mode;
   if (mode === "on") {
     // 洗牌，当前歌置顶
@@ -1000,10 +1504,12 @@ export const playFile = async (filePath: string): Promise<void> => {
 export const playFiles = async (filePaths: string[]): Promise<void> => {
   if (filePaths.length === 0) return;
   const tracks = filePaths.map(createLocalTrack);
-  await playFrom(tracks, 0, {
-    originId: "local-files",
-    originType: "track",
-    originName: "本地文件",
+  await playFrom(tracks, {
+    context: {
+      originId: "local-files",
+      originType: "track",
+      originName: "本地文件",
+    },
   });
 };
 
@@ -1026,6 +1532,8 @@ export const moveInQueue = (fromIndex: number, toIndex: number): void => {
 };
 
 let unsubscribe: (() => void) | null = null;
+let stopQueueIndexSync: (() => void) | null = null;
+let stopPlayModeSync: (() => void) | null = null;
 let initialized = false;
 
 /** 初始化播放器 */
@@ -1038,23 +1546,25 @@ export const initPlayer = async (): Promise<void> => {
   await settings.syncSystem();
   // 流媒体 store 必须在恢复队列前就绪，否则队列里的 streaming track 拿不到 cfg
   await useStreamingStore().init();
-  // 插件 store 同理：在线歌曲 URL 兜底走插件，列表必须在 loadTrack 前就绪
-  void usePluginsStore().load();
   await queue.restoreQueue();
   const status = useStatusStore();
+  stopQueueIndexSync = watch(
+    () => status.currentIndex,
+    (index) => window.api.player.syncQueueIndex(index),
+    { immediate: true },
+  );
+  // 进入或退出心动 / 私人 FM 时生效的随机、循环模式随之变化
+  stopPlayModeSync = watch([() => status.heartMode, () => status.fmMode], () => syncPlayMode());
+  // 独立来源曲目恢复前等待所属插件，其余插件继续在后台启动。
+  await usePluginsStore().load(
+    status.currentTrack?.source === "plugin" ? status.currentTrack.plugin?.pluginId : undefined,
+  );
   // 兼容移除“不循环”前持久化的旧状态
   if ((status.repeatMode as string) === "off") status.repeatMode = "list";
   // 恢复上次的音量和播放模式到主进程
-  if (window.api.system.platform === "ios") {
-    const volume = await window.api.player.getVolume();
-    if (volume.success && volume.data != null) status.volume = volume.data;
-  } else {
-    await window.api.player.setVolume(status.volume);
-  }
+  await window.api.player.setVolume(status.volume);
   syncPlayMode();
-  // 应用渐入渐出配置
-  const { fadeEnabled, fadeDuration, loudnessNormalization, equalizer } = settings.system.player;
-  await window.api.player.setFadeDuration(fadeEnabled ? fadeDuration : 0);
+  const { loudnessNormalization, equalizer } = settings.system.player;
   // 应用音量均衡配置
   await window.api.player.setNormalizationEnabled(loudnessNormalization ?? false);
   // 应用均衡器配置
@@ -1074,6 +1584,10 @@ export const initPlayer = async (): Promise<void> => {
     if (legacy) settings.player.outputDevice = legacy.id;
     await window.api.player.setOutputDevice(settings.player.outputDevice);
   }
+  // 若启用独立设备音量记忆，恢复当前活跃设备的记忆音量
+  if (settings.player.rememberDeviceVolume) {
+    await applySavedVolumeForActiveDevice();
+  }
   // 先订阅事件，确保 load 触发播放后 position 事件能被接收
   if (unsubscribe) unsubscribe();
   unsubscribe = window.api.player.onEvent(handleEvent);
@@ -1084,8 +1598,8 @@ export const initPlayer = async (): Promise<void> => {
   // 当前歌曲喜欢状态变化时同步到托盘菜单
   const fav = useFavorite();
   watch(
-    () => [fav.isLiked(media.track), fav.isSupported(media.track)] as const,
-    ([liked, supported]) => window.api.player.syncLikeState(liked, supported),
+    () => fav.isLiked(media.track),
+    (liked) => window.api.player.syncLikeState(liked),
     { immediate: true },
   );
   window.api.nowPlaying.onLyricOffsetChange(({ offsetMs }) => {
@@ -1114,50 +1628,65 @@ export const restoreLastTrack = async (): Promise<void> => {
     status.state = "idle";
     return;
   }
-  isRestoringLastTrack = true;
-  pendingPlayAfterRestore = false;
+  const token = invalidatePlaybackOperation();
+  playRequested = settings.system.player.autoPlay;
   const lastPosition = status.position;
+  status.trackLoading = true;
   media.setTrack(lastTrack);
   media.setPlaybackContext(status.currentPlaybackContext);
   lyricLoader.beginLoad();
   try {
-    const loaded = await loadTrackSourceWithFallback(
-      lastTrack,
-      status.currentPlaybackContext,
-      settings.system.player.autoPlay,
-      () => true,
-    );
-    if (loaded.status === "loaded" && loaded.result.ok) {
-      if (settings.system.player.rememberLastTrack && lastPosition > 0) {
-        await seek(lastPosition);
-      }
-      if (loaded.resolved.cacheRequest) {
-        cacheScheduler.schedule(lastTrack.id, loaded.resolved.cacheRequest);
-      }
-      if (pendingPlayAfterRestore) {
-        pendingPlayAfterRestore = false;
-        isRestoringLastTrack = false;
-        await play();
-      }
+    const loaded = await loadTrackSourceWithFallback(lastTrack, {
+      context: status.currentPlaybackContext,
+      startPosition:
+        settings.system.player.rememberLastTrack && lastPosition > 0 ? lastPosition : undefined,
+    });
+    if (loaded.status === "cancelled") return;
+    if (loaded.status === "loaded") {
+      if (loaded.source.cacheRequest)
+        cacheScheduler.schedule(lastTrack.id, loaded.source.cacheRequest);
     } else {
       status.state = "idle";
-      // 恢复失败时保留记忆位置，防止被 resetForLoad 置 0 抹去
-      if (lastPosition > 0) {
-        status.position = lastPosition;
-        playback.setCurrentTime(lastPosition);
-      }
+      status.position = playback.setCurrentTime(lastPosition, { force: true });
     }
   } finally {
-    isRestoringLastTrack = false;
-    pendingPlayAfterRestore = false;
+    if (token === trackToken) status.trackLoading = false;
   }
 };
 
 /** 清理事件订阅 */
 export const disposePlayer = (): void => {
   disposeNextTrackPreload();
+  stopQueueIndexSync?.();
+  stopQueueIndexSync = null;
+  stopPlayModeSync?.();
+  stopPlayModeSync = null;
+  window.api.player.syncQueueIndex(-1);
   if (unsubscribe) {
     unsubscribe();
     unsubscribe = null;
   }
+};
+
+/**
+ * 接管 Siri 已开始的原生播放并清除旧任务
+ * @param playing - 当前原生队列是否有播放意图
+ */
+export const adoptNativePlayback = (playing: boolean): void => {
+  invalidatePlaybackOperation();
+  intentRevision++;
+  playRequested = playing;
+  stoppedByUser = false;
+  activeSourceProvider = undefined;
+  sourceRecovery = null;
+  lastFailureGeneration = undefined;
+  seekTarget = null;
+  playback.setSeeking(false);
+  consecutiveFailures = 0;
+  abLoop.reset();
+  cacheScheduler.cancel();
+  const status = useStatusStore();
+  status.trackLoading = false;
+  status.currentSource = null;
+  status.fmMode = false;
 };

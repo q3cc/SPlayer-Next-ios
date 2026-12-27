@@ -47,6 +47,21 @@ test("广播扩展嵌入应用并共享 App Group，重复配置不增加依赖"
   );
 });
 
+test("Tauri 只在应用 plist 指定构建号时识曲扩展沿用同一构建号", () => {
+  const app = {
+    type: "application",
+    platform: "iOS",
+    info: { properties: { CFBundleVersion: "2.1.7" } },
+  };
+  const project = { targets: { app_iOS: app } };
+  addRecognitionTarget(project);
+  assert.equal(project.targets.RecognitionBroadcast.settings.base.CURRENT_PROJECT_VERSION, "2.1.7");
+  assert.equal(
+    project.targets.RecognitionBroadcast.info.properties.CFBundleVersion,
+    "$(CURRENT_PROJECT_VERSION)",
+  );
+});
+
 test("没有 iOS 应用时拒绝生成孤立扩展", () => {
   assert.throws(() => addRecognitionTarget({ targets: {} }), /未找到 iOS/);
 });

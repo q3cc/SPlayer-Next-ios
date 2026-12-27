@@ -125,6 +125,7 @@ const uniquePlayedTracks = (): Track[] => {
 };
 
 export const mobileStats: StatsApi = {
+  getRecentTracks: async (limit) => uniquePlayedTracks().slice(0, limit),
   recordPlay: (event) => {
     if (!initialized) {
       pendingPlays.push(event);

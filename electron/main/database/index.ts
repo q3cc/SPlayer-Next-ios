@@ -3,6 +3,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { libraryLog } from "@main/utils/logger";
 import { databaseDir } from "@main/utils/paths";
+import { store } from "@main/store";
 import { migrate } from "./migration";
 
 /** 数据库文件路径 */
@@ -24,6 +25,24 @@ export const initDatabase = (): void => {
   fs.mkdirSync(databaseDir, { recursive: true });
   db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
+
+  // 按目录边界匹配，避免隐藏 Music 时误伤 Music2。配置保存时会替换数组
+  let previous: string[] | undefined;
+  let hidden = new Set<string>();
+  db.function("folder_visible", (file: string) => {
+    const folders = store.store.library.hiddenFolders;
+    if (previous !== folders) {
+      hidden = new Set(folders);
+      previous = folders;
+    }
+    let dir = path.dirname(file);
+    while (!hidden.has(dir)) {
+      const parent = path.dirname(dir);
+      if (parent === dir) return 1;
+      dir = parent;
+    }
+    return 0;
+  });
 
   // lyric_cache 是纯缓存表：如果老 DB 里的 schema 跟当前代码期望的不一致，直接丢重建
   const cols = db.prepare("PRAGMA table_info(lyric_cache)").all() as { name: string }[];
@@ -81,6 +100,22 @@ export const initDatabase = (): void => {
       PRIMARY KEY (fingerprint, platform)
     );
 
+    CREATE TABLE IF NOT EXISTS lyric_manual_match (
+      track_key TEXT PRIMARY KEY,
+      platform TEXT NOT NULL,
+      platform_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      artist TEXT NOT NULL,
+      duration INTEGER,
+      picked_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS motion_cover_cache (
+      fingerprint TEXT PRIMARY KEY,
+      video_url TEXT,
+      matched_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS lyric_ttml_cache (
       platform TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -136,6 +171,9 @@ export const initDatabase = (): void => {
       finished_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_download_tasks_created ON download_tasks(created_at);
+    CREATE INDEX IF NOT EXISTS idx_download_tasks_completed_track
+      ON download_tasks(json_extract(track_json, '$.source'), json_extract(track_json, '$.id'))
+      WHERE status = 'done' AND file_path IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS playlists (
       id TEXT PRIMARY KEY,
@@ -232,12 +270,15 @@ export const closeDatabase = (): void => {
 
 export {
   getAllTracks,
+  getLibraryTracks,
+  getScannedFolders,
   getTrackCount,
   getFileRecords,
   getCueTrackPathsByDirs,
   upsertTracks,
   deleteTracksByPaths,
   searchTracks,
+  quickSearchLibrary,
   deleteTracksByDir,
   getAlbumList,
   getArtistList,
@@ -248,5 +289,3 @@ export {
   getRandomTracks,
   getLibraryStats,
 } from "./queries";
-
-export type { FileRecord, UpsertTrack } from "./queries";

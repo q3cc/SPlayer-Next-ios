@@ -107,7 +107,29 @@ const createServer = (
   hasPassword: Boolean(input.password),
 });
 
-export const mobileStreaming: StreamingApi = {
+const favorites = new Set<Parameters<StreamingApi["onFavoriteChanged"]>[0]>();
+const syncListeners = new Set<Parameters<StreamingApi["onSyncState"]>[0]>();
+export const mobileStreaming: StreamingApi & {
+  getStreamUrl: (id: string, trackId: string, sessionId?: string) => Promise<string>;
+} = {
+  onFavoriteChanged: (cb) => {
+    favorites.add(cb);
+    return () => favorites.delete(cb);
+  },
+  onSyncState: (cb) => {
+    syncListeners.add(cb);
+    return () => syncListeners.delete(cb);
+  },
+  getFavorite: async (id, trackId) => {
+    const { config, adapter } = await resolved(id);
+    return adapter.getFavorite(config, trackId);
+  },
+  setFavorite: async (serverId, trackId, value) => {
+    const { config, adapter } = await resolved(serverId);
+    const favorite = await adapter.setFavorite(config, trackId, value);
+    favorites.forEach((cb) => cb({ serverId, trackId, favorite }));
+    return favorite;
+  },
   loadServers: async () => ({
     servers: servers.map(publicConfig),
     activeServerId: localStorage.getItem(ACTIVE_KEY),
@@ -177,21 +199,30 @@ export const mobileStreaming: StreamingApi = {
   disconnect: async (id) => invalidateStreamingSession(id),
   getSnapshot: async (id) => snapshots.get(id) ?? emptySnapshot(),
   sync: async (id) => {
-    const { config, adapter } = await resolved(id);
-    const [songs, albums, artists, playlists] = await Promise.all([
-      adapter.listSongs(config, { limit: 1000 }),
-      adapter.listAlbums(config, { limit: 1000 }),
-      adapter.listArtists(config),
-      adapter.listPlaylists(config),
-    ]);
-    snapshots.set(id, {
-      songs: await Promise.all(songs.map((item) => hydrateTrack(item, config, adapter))),
-      albums: await Promise.all(albums.map((item) => hydrateAlbum(item, config, adapter))),
-      artists: await Promise.all(artists.map((item) => hydrateArtist(item, config, adapter))),
-      playlists: await Promise.all(playlists.map((item) => hydratePlaylist(item, config, adapter))),
-    });
-    listeners.forEach((listener) => listener(id));
-    return true;
+    syncListeners.forEach((cb) => cb({ serverId: id, state: "running" }));
+    try {
+      const { config, adapter } = await resolved(id);
+      const [songs, albums, artists, playlists] = await Promise.all([
+        adapter.listSongs(config, { limit: 1000 }),
+        adapter.listAlbums(config, { limit: 1000 }),
+        adapter.listArtists(config),
+        adapter.listPlaylists(config),
+      ]);
+      snapshots.set(id, {
+        songs: await Promise.all(songs.map((item) => hydrateTrack(item, config, adapter))),
+        albums: await Promise.all(albums.map((item) => hydrateAlbum(item, config, adapter))),
+        artists: await Promise.all(artists.map((item) => hydrateArtist(item, config, adapter))),
+        playlists: await Promise.all(
+          playlists.map((item) => hydratePlaylist(item, config, adapter)),
+        ),
+      });
+      listeners.forEach((listener) => listener(id));
+      syncListeners.forEach((cb) => cb({ serverId: id, state: "completed" }));
+      return true;
+    } catch (error) {
+      syncListeners.forEach((cb) => cb({ serverId: id, state: "failed", error: String(error) }));
+      throw error;
+    }
   },
   onLibraryUpdated: (callback) => {
     listeners.add(callback);

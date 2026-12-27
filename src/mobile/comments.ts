@@ -1,13 +1,15 @@
-import type { KGSong } from "@main/apis/kugou/core/types";
+import type { KGSong } from "@shared/types/platform/kugou";
 import { pickBestCandidate, type LyricCandidate } from "@main/apis/common/lyric/utils";
 import {
   normalizeKugouCommentPage,
   normalizeNeteaseCommentPage,
+  normalizeNeteaseCommentReplies,
+  buildCommentSources,
   normalizeQQMusicCommentPage,
   type KugouCommentBody,
   type QQMusicCommentBody,
 } from "@main/services/comments/data";
-import type { CommentSource, MusicCommentPage, MusicCommentQuery } from "@shared/types/comment";
+import type { CommentsApi, MusicCommentPage, MusicCommentQuery } from "@shared/types/comment";
 import type { Track } from "@shared/types/player";
 
 const EMPTY = (query: MusicCommentQuery): MusicCommentPage => ({
@@ -103,6 +105,7 @@ const get = async (
 ): Promise<{ ok: true; data: MusicCommentPage } | { ok: false; error: string }> => {
   const query = {
     ...raw,
+    type: raw.sort === "hot" ? ("hot" as const) : ("new" as const),
     page: Math.max(1, Math.floor(Number(raw.page) || 1)),
     limit: Math.min(50, Math.max(1, Math.floor(Number(raw.limit) || 20))),
   };
@@ -110,15 +113,18 @@ const get = async (
     if (query.sourceId === "builtin:netease") {
       const id = await findNeteaseId(query.track);
       if (!id) return { ok: true, data: EMPTY(query) };
-      const { body } = await callNetease(query.type === "hot" ? "comment_hot" : "comment_music", {
+      const { body } = await callNetease("comment_music", {
         id,
         type: "R_SO_4_",
-        limit: query.limit,
-        offset: (query.page - 1) * query.limit,
+        pageNo: query.page,
+        pageSize: query.limit,
+        sortType: query.sort === "new" ? 3 : query.sort === "hot" ? 2 : 1,
+        cursor: query.cursor || "-1",
       });
+      if (body.code !== 200) throw new Error(body.message || body.msg || "NCM 评论请求失败");
       return {
         ok: true,
-        data: normalizeNeteaseCommentPage(body, query.type, query.page, query.limit),
+        data: normalizeNeteaseCommentPage(body, "R_SO_4_" + id, query.page, query.limit),
       };
     }
     if (query.sourceId === "builtin:qqmusic") {
@@ -170,35 +176,31 @@ const get = async (
   }
 };
 
-const builtinSources: CommentSource[] = [
-  { id: "builtin:netease", name: "网易云", kind: "builtin", platform: "netease" },
-  { id: "builtin:qqmusic", name: "QQ音乐", kind: "builtin", platform: "qqmusic" },
-  { id: "builtin:kugou", name: "酷狗", kind: "builtin", platform: "kugou", tabs: ["hot"] },
-];
-
-export const mobileComments = {
-  sources: async (): Promise<CommentSource[]> => {
+export const mobileComments: CommentsApi = {
+  sources: async () => {
     const { mobilePlugins } = await import("./plugins");
-    const plugins = await mobilePlugins.list();
-    const sources = [...builtinSources];
-    for (const info of plugins) {
-      if (!info.enabled || info.status.state !== "ready") continue;
-      for (const [source, capability] of Object.entries(info.status.sources)) {
-        if (
-          !capability.actions.includes("musicSearch") ||
-          !capability.actions.includes("musicComment")
-        )
-          continue;
-        sources.push({
-          id: `plugin:${info.manifest.id}:${source}`,
-          name: capability.name,
-          kind: "plugin",
-          pluginId: info.manifest.id,
-          pluginSource: source,
-        });
-      }
-    }
-    return sources;
+    return buildCommentSources(await mobilePlugins.list());
   },
   get,
+  replies: async (args) => {
+    try {
+      const empty = { ok: true as const, data: { list: [], total: 0, hasMore: false } };
+      if (args.sourceId !== "builtin:netease" || !args.commentId) return empty;
+      const id =
+        /^R_SO_4_(\d+)$/.exec(args.threadId ?? "")?.[1] ?? (await findNeteaseId(args.track));
+      if (!id) return empty;
+      const cursor = Number(args.cursor);
+      const { body } = await callNetease("comment_floor", {
+        id,
+        type: "R_SO_4_",
+        parentCommentId: args.commentId,
+        time: Number.isFinite(cursor) && cursor > 0 ? cursor : -1,
+        limit: Math.min(50, Math.max(1, Math.floor(Number(args.limit) || 20))),
+      });
+      if (body.code !== 200) throw new Error(body.message || body.msg || "NCM 评论回复请求失败");
+      return { ok: true, data: normalizeNeteaseCommentReplies(body) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  },
 };

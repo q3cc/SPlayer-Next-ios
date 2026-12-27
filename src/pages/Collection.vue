@@ -1,22 +1,21 @@
 <script setup lang="ts">
 import type { PlaybackContext, TrackSource } from "@shared/types/player";
 import type { Collection, CollectionType } from "@/types/collection";
+import type { SongListSortKey } from "@/types/list";
 import type { DropdownMenuItem } from "@/components/ui/SDropdownMenu.vue";
 import { loadCollection as loadCollectionService } from "@/services/collection";
 import { getCollectionShareUrl } from "@/utils/format/shareUrl";
 import { useCopyText } from "@/composables/useCopyText";
+import { useRouteScrollMemory } from "@/composables/useRouteScrollMemory";
 import { useCollectionSubscribe } from "@/composables/collection/useCollectionSubscribe";
 import { usePlaylistManage } from "@/composables/collection/usePlaylistManage";
 import SongList from "@/components/list/SongList.vue";
 import { formatTime } from "@/utils/time";
+import { coverTransitionActive, getCoverPreview } from "@/services/coverTransition";
 import * as player from "@/core/player";
 import IconLucidePencil from "~icons/lucide/pencil";
 import IconLucideTrash2 from "~icons/lucide/trash-2";
 import IconLucideListChecks from "~icons/lucide/list-checks";
-import IconLucideListMusic from "~icons/lucide/list-music";
-import IconLucideHourglass from "~icons/lucide/hourglass";
-import IconLucideCalendar from "~icons/lucide/calendar";
-import IconLucideUser from "~icons/lucide/user";
 import IconMoreHorizontal from "~icons/lucide/more-horizontal";
 import IconCopy from "~icons/lucide/copy";
 
@@ -24,12 +23,26 @@ const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const { copy } = useCopyText();
+const { getSavedScrollTop, saveScrollTop } = useRouteScrollMemory("collection");
 
 const source = route.params.source as TrackSource;
 const type = route.params.type as CollectionType;
 const id = route.params.id as string;
+const serverId = typeof route.query.serverId === "string" ? route.query.serverId : undefined;
+const fallbackName = typeof route.query.name === "string" ? route.query.name : undefined;
+const scrollKey = `${route.path}:${serverId ?? ""}`;
+let pendingScrollTop = getSavedScrollTop(scrollKey);
+
+/** 按合集类型隔离排序偏好 */
+const sortKey = computed<SongListSortKey>(() => `collection.${type}`);
 
 const collection = shallowRef<Collection | null>(null);
+const preview = getCoverPreview(route.fullPath);
+/** 首屏头部只复用轻量摘要，不将预览数据交给播放和歌单管理逻辑 */
+const header = computed(() => collection.value ?? preview);
+const coverSource = computed(() =>
+  coverTransitionActive.value && preview ? preview.cover : (header.value?.cover ?? preview?.cover),
+);
 /** 正在加载 */
 const loading = ref(false);
 /** 错误信息 */
@@ -52,18 +65,20 @@ const handleListScroll = (event: Event) => {
   }
 };
 
-/** 加载数据 */
+/** 加载当前合集的详情并取消上一轮请求 */
 const loadCollection = async (): Promise<void> => {
   collapsed.value = false;
   loadAbort?.abort();
   const myAbort = new AbortController();
   loadAbort = myAbort;
   loading.value = true;
+  collection.value = null;
   error.value = "";
 
   try {
     await loadCollectionService(source, type, id, {
-      fallbackName: typeof route.query.name === "string" ? route.query.name : undefined,
+      serverId,
+      fallbackName,
       signal: myAbort.signal,
       onUpdate: (next) => {
         if (myAbort.signal.aborted) return;
@@ -145,7 +160,7 @@ const playbackContext = computed<PlaybackContext | undefined>(() => {
 
 const handlePlayAll = () => {
   if (!collection.value?.tracks.length) return;
-  player.playFrom(collection.value.tracks, 0, playbackContext.value);
+  player.playFrom(collection.value.tracks, { context: playbackContext.value });
 };
 
 const searchQuery = ref("");
@@ -232,27 +247,42 @@ const handleMoreMenu = (key: string) => {
   }
 };
 
-onMounted(() => {
-  loadCollection();
-});
+void loadCollection();
 
+if (pendingScrollTop > 0) {
+  watch(
+    [songListRef, loading],
+    async ([list, isLoading]) => {
+      if (!list || pendingScrollTop === 0) return;
+      if (await list.restoreScrollTop(pendingScrollTop, !isLoading)) pendingScrollTop = 0;
+    },
+    { flush: "post" },
+  );
+}
+
+/** 离开时只保留滚动位置，释放详情数据 */
 onBeforeUnmount(() => {
   loadAbort?.abort();
+  const list = songListRef.value;
+  if (!list) return;
+  saveScrollTop(scrollKey, list.getScrollTop() || pendingScrollTop);
 });
 </script>
 
 <template>
   <div class="flex flex-col h-full">
     <!-- 头部信息 -->
-    <div v-if="collection" class="shrink-0 px-5 pb-2">
+    <div v-if="header" class="shrink-0 px-5 pb-2">
       <div
         class="flex mt-2 transition-[gap,margin] duration-300"
         :class="collapsed ? 'gap-3' : 'gap-5'"
       >
         <!-- 封面 -->
-        <SImg
-          :src="collection.cover"
-          :alt="collection.title"
+        <DetailCover
+          :src="coverSource"
+          :fallback="preview?.cover"
+          :alt="header.title"
+          data-cover-hero
           class="rounded-xl shrink-0 transition-[width,height] duration-300"
           :class="collapsed ? 'size-20' : 'size-40'"
         />
@@ -267,7 +297,7 @@ onBeforeUnmount(() => {
                 class="min-w-0 flex-1 font-bold text-on-surface truncate lh-normal transition-[font-size,line-height] duration-300"
                 :class="collapsed ? 'text-xl' : 'text-3xl'"
               >
-                {{ collection.title }}
+                {{ header.title }}
               </h1>
               <div
                 class="flex shrink-0 items-center gap-1 text-primary"
@@ -299,11 +329,10 @@ onBeforeUnmount(() => {
               <div class="overflow-hidden flex flex-col gap-2">
                 <!-- 简介 -->
                 <SButton
-                  v-if="collection.description"
+                  v-if="collection?.description"
                   variant="text"
                   size="auto"
                   block
-                  static
                   class="group max-w-full overflow-hidden text-left text-sm"
                   :aria-label="t('collection.viewIntroduction')"
                   @click="descriptionOpen = true"
@@ -315,7 +344,7 @@ onBeforeUnmount(() => {
                   </span>
                 </SButton>
                 <p v-else class="text-sm text-on-surface-variant/70 truncate">
-                  {{ t("collection.noDescription") }}
+                  {{ t(collection ? "collection.noDescription" : "common.loading") }}
                 </p>
                 <div
                   class="flex items-center gap-3 text-sm leading-none text-on-surface-variant/50"
@@ -326,7 +355,11 @@ onBeforeUnmount(() => {
                   </span>
                   <span class="flex items-center gap-1 shrink-0">
                     <IconLucideListMusic class="shrink-0" />
-                    {{ t("common.totalSongs", { count: collection.tracks.length }) }}
+                    {{
+                      t("common.totalSongs", {
+                        count: collection?.tracks.length ?? preview?.trackCount ?? 0,
+                      })
+                    }}
                   </span>
                   <span v-if="totalDuration" class="flex items-center gap-1 shrink-0">
                     <IconLucideHourglass class="shrink-0" />
@@ -347,7 +380,7 @@ onBeforeUnmount(() => {
                 type="primary"
                 variant="secondary"
                 round
-                :disabled="collection.tracks.length === 0"
+                :disabled="!collection?.tracks.length"
                 @click="handlePlayAll"
               >
                 <template #icon>
@@ -375,7 +408,7 @@ onBeforeUnmount(() => {
                 }}
               </SButton>
               <SDropdownMenu
-                v-if="moreMenuItems.length > 0"
+                v-if="collection && moreMenuItems.length > 0"
                 :items="moreMenuItems"
                 align="start"
                 @select="handleMoreMenu"
@@ -422,6 +455,7 @@ onBeforeUnmount(() => {
           :collection-id="id"
           :playback-context="playbackContext"
           :can-remove="manage.canManage.value"
+          :sort-key="sortKey"
           enable-sort
           @scroll="handleListScroll"
           @change="handleTracksRemoved"

@@ -12,12 +12,14 @@
   "compilerOptions": {
     "tsBuildInfoFile": "node_modules/.cache/tsconfig.web.tsbuildinfo",
     "paths": {
+      "@splayer/taskbar-thumbnail": ["./native/taskbar-thumbnail"],
+      "@splayer/taskbar-lyric": ["./native/taskbar-lyric"],
       "@/*": ["./src/*"],
       "@main/*": ["./electron/main/*"],
       "@root/*": ["./*"],
       "@shared/*": ["./shared/*"],
       "@windows/*": ["./windows/*"]
     },
-    "types": ["./auto-imports.d.ts", "./components.d.ts"]
+    "types": ["./auto-imports.d.ts", "./components.d.ts", "electron-vite/node"]
   }
 }

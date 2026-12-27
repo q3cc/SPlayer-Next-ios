@@ -1,7 +1,8 @@
+vi.mock("./MobileLyricActions.vue", () => ({ default: { template: "<div />" } }));
 import { mount } from "@vue/test-utils";
 import { reactive, ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import FullPlayer from "./index.vue";
+import FullPlayer from "./MobileFullPlayer.vue";
 
 const mocks = vi.hoisted(() => ({
   status: {} as Record<string, unknown>,
@@ -21,8 +22,8 @@ vi.mock("@/services/playback", () => ({ getCurrentTime: () => 30000 }));
 vi.mock("@/composables/usePlaybackTime", () => ({
   usePlaybackTime: () => ({ start: vi.fn(), stop: vi.fn() }),
 }));
-vi.mock("@/composables/useImmersiveMode", () => ({
-  useImmersiveMode: () => ({
+vi.mock("@/composables/useMobileImmersiveMode", () => ({
+  useMobileImmersiveMode: () => ({
     immersive: ref(false),
     onActivity: vi.fn(),
     onPointerDown: vi.fn(),
@@ -58,8 +59,8 @@ vi.mock("@/core/player", () => ({
   seek: mocks.seek,
   togglePlay: mocks.toggle,
 }));
-vi.mock("./PlayerBackground.vue", () => ({ default: { template: "<div />" } }));
-vi.mock("./PlayerCover.vue", () => ({ default: { template: "<div />" } }));
+vi.mock("./MobilePlayerBackground.vue", () => ({ default: { template: "<div />" } }));
+vi.mock("./MobilePlayerCover.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("../Lyrics/index.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("../AirPlayControl.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("@/components/modals/PlaylistPickerDialog.vue", () => ({

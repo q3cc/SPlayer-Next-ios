@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import FullPlayer from "./FullPlayer/index.vue";
+import FullPlayer from "./FullPlayer/MobileFullPlayer.vue";
 import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";

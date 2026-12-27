@@ -106,7 +106,7 @@ const setCookie = async (
     (await loadQQMusic()).mergeQQMusicCookies(parsed);
   } else {
     if (!parsed.token || !parsed.userid) return { ok: false, error: "missing token or userid" };
-    (await loadKugou()).mergeKugouSession(parsed);
+    (await loadKugou()).saveKugouLogin(parsed);
   }
   return { ok: true };
 };

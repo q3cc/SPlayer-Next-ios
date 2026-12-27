@@ -15,7 +15,10 @@ const router = createRouter({
     },
     {
       path: "/",
-      component: () => import("@/layouts/MainLayout.vue"),
+      component:
+        import.meta.env.MODE === "mobile"
+          ? () => import("@/layouts/MobileMainLayout.vue")
+          : () => import("@/layouts/MainLayout.vue"),
       children: [
         {
           path: "",

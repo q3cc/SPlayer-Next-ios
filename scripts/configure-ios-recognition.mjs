@@ -38,7 +38,10 @@ export function addRecognitionTarget(project) {
         SKIP_INSTALL: "YES",
         APPLICATION_EXTENSION_API_ONLY: "YES",
         MARKETING_VERSION: config.version,
-        CURRENT_PROJECT_VERSION: app.settings?.base?.CURRENT_PROJECT_VERSION ?? "1",
+        CURRENT_PROJECT_VERSION:
+          app.settings.base.CURRENT_PROJECT_VERSION ??
+          app.info?.properties?.CFBundleVersion ??
+          config.version,
       },
     },
     info: {
@@ -46,6 +49,7 @@ export function addRecognitionTarget(project) {
       properties: {
         CFBundleDisplayName: "SPlayer 听歌识曲",
         CFBundleShortVersionString: config.version,
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)",
         NSExtension: {
           NSExtensionPointIdentifier: "com.apple.broadcast-services-upload",
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).SampleHandler",

@@ -5,7 +5,7 @@ import { isAndroid } from "./platform";
 export const observeSystemAppearance = async (
   update: (dark: boolean) => void,
 ): Promise<() => void> => {
-  if (!isTauri() || isAndroid) {
+  if (import.meta.env.VITE_MOBILE_TARGET === "android" || !isTauri() || isAndroid) {
     const media = matchMedia("(prefers-color-scheme: dark)");
     const refresh = (): void => update(media.matches);
     media.addEventListener("change", refresh);

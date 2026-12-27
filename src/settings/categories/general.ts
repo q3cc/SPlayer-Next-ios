@@ -87,40 +87,44 @@ const generalCategory: SettingCategory = {
             ],
           },
         ] satisfies SettingSection[])),
-    {
-      id: "update",
-      items: [
-        {
-          key: "updateChannel",
-          type: "select",
-          binding: { store: "settings", path: "system.update.channel" },
-          options: [
-            { value: "stable", labelKey: "settings.updateChannel.stable" },
-            { value: "beta", labelKey: "settings.updateChannel.beta" },
-            { value: "alpha", labelKey: "settings.updateChannel.alpha" },
-            ...(isMobile ? [{ value: "action", labelKey: "settings.updateChannel.action" }] : []),
-          ],
-          defaultValue: "stable",
-          confirm: {
-            when: (next) => next === "beta" || next === "alpha" || next === "action",
-            titleKey: "settings.confirm.testChannelTitle",
-            contentKey: "settings.confirm.testChannelContent",
-            type: "warning",
+    ...(isMobile
+      ? ([
+          {
+            id: "update",
+            items: [
+              {
+                key: "updateChannel",
+                type: "select",
+                binding: { store: "settings", path: "system.update.channel" },
+                options: [
+                  { value: "stable", labelKey: "settings.updateChannel.stable" },
+                  { value: "beta", labelKey: "settings.updateChannel.beta" },
+                  { value: "alpha", labelKey: "settings.updateChannel.alpha" },
+                  { value: "action", labelKey: "settings.updateChannel.action" },
+                ],
+                defaultValue: "stable",
+                confirm: {
+                  when: (next) => next === "beta" || next === "alpha" || next === "action",
+                  titleKey: "settings.confirm.testChannelTitle",
+                  contentKey: "settings.confirm.mobileTestChannelContent",
+                  type: "warning",
+                },
+              },
+              {
+                key: "autoCheckUpdate",
+                type: "switch",
+                binding: { store: "settings", path: "system.update.autoCheck" },
+                defaultValue: true,
+              },
+              {
+                key: "checkUpdate",
+                type: "button",
+                action: () => useUpdateStore().checkManually(),
+              },
+            ],
           },
-        },
-        {
-          key: "autoCheckUpdate",
-          type: "switch",
-          binding: { store: "settings", path: "system.update.autoCheck" },
-          defaultValue: true,
-        },
-        {
-          key: "checkUpdate",
-          type: "button",
-          action: () => useUpdateStore().checkManually(),
-        },
-      ],
-    },
+        ] satisfies SettingSection[])
+      : []),
     {
       id: "debug",
       items: [

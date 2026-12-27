@@ -113,7 +113,7 @@ const publicKey = generateKeyPairSync("x25519")
 const fixture =
   (item, compressed) =>
   ({ url, body, headers }) => {
-    if (url.endsWith("/security/key/get")) {
+    if (url.endsWith("/api/bsr/sk/get")) {
       const nonce = new URLSearchParams(body).get("nonce");
       const timestamp = "1700000000000";
       const signature = createHmac(

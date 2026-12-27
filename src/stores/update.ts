@@ -5,7 +5,9 @@ import { isIOS, isAndroid } from "@/utils/config";
 
 const { t } = i18n.global;
 
-export const useUpdateStore = defineStore("update", () => {
+import { useUpdateStore as useDesktopUpdateStore } from "./desktopUpdate";
+export const useMobileUpdateStore = defineStore("update", () => {
+  const mobileApi = window.api.update as unknown as import("@shared/types/update").UpdateApi;
   /** 当前阶段 */
   const phase = ref<UpdatePhase>("idle");
   /** 更新信息（版本 / 日志 / 日期 / 大小） */
@@ -74,10 +76,10 @@ export const useUpdateStore = defineStore("update", () => {
   };
 
   // 订阅主进程推送的更新事件
-  const unsubscribe = window.api.update.onEvent(handleEvent);
+  const unsubscribe = mobileApi.onEvent(handleEvent);
   onScopeDispose(unsubscribe);
   // 触发启动检查
-  void window.api.update.check(false);
+  void mobileApi.check(false);
 
   /** 手动检查更新 */
   const checkManually = (): void => {
@@ -86,7 +88,7 @@ export const useUpdateStore = defineStore("update", () => {
       return;
     }
     phase.value = "checking";
-    void window.api.update.check(true);
+    void mobileApi.check(true);
   };
 
   /** 下载更新 */
@@ -96,14 +98,14 @@ export const useUpdateStore = defineStore("update", () => {
     bytesPerSecond.value = 0;
     downloadedBytes.value = 0;
     totalBytes.value = meta.value?.size ?? 0;
-    void window.api.update.download();
+    void mobileApi.download();
   };
 
   /** 退出并安装 */
-  const install = (): void => void window.api.update.install();
+  const install = (): void => void mobileApi.install();
 
   /** 打开 Releases 下载页（mac） */
-  const openDownloadPage = (): void => void window.api.update.openDownloadPage();
+  const openDownloadPage = (): void => void mobileApi.openDownloadPage();
 
   /** 打开更新弹窗 */
   const openDialog = (): void => {
@@ -127,3 +129,5 @@ export const useUpdateStore = defineStore("update", () => {
     openDialog,
   };
 });
+
+export const useUpdateStore = isIOS || isAndroid ? useMobileUpdateStore : useDesktopUpdateStore;

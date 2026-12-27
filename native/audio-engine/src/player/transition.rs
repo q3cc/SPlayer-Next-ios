@@ -2,14 +2,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use crate::audio_output::AudioOutput;
 use crate::decoder;
-use crate::equalizer::Equalizer;
+use crate::decoder::buffer::Shared;
+use crate::dsp::equalizer::Equalizer;
+use crate::dsp::fft::FftAnalyzer;
+use crate::dsp::tempo::StretchProcessor;
 use crate::metadata::AudioMetadata;
-use crate::playback::PlaybackHandle;
-use crate::shared::Shared;
-use crate::source::DecoderSource;
-use crate::tempo::StretchProcessor;
+use crate::output::playback::PlaybackHandle;
+use crate::output::AudioOutput;
 use anyhow::Result;
 use ffmpeg_audio::HttpCancelHandle;
 use parking_lot::Mutex;
@@ -53,10 +53,11 @@ pub struct SeekTake {
     pub was_playing: bool,
     /// 当前音频源原始采样率
     pub original_sample_rate: u32,
-    /// 当前输出设备采样率（新 Shared 沿用，与复用的重采样器目标一致）
-    pub output_sample_rate: u32,
-    /// 当前输出设备声道数
-    pub output_channels: u16,
+    /// 当前音频源有效位深，独占模式重建协商候选的优先依据
+    pub original_bits: u32,
+    /// 输出配置随 seek 移交到工作线程，开流失败时允许回退共享格式
+    pub output: AudioOutput,
+    pub fft: Arc<FftAnalyzer>,
     /// 本次 seek 的 token，commit_seeked 时比对最新值，不一致说明已被新 load/seek/stop 取代
     pub token: u64,
     /// 解码侧 DSP 共享实例
@@ -66,10 +67,12 @@ pub struct SeekTake {
 
 /// 完成音源准备后一次性提交给播放器的资源
 pub struct LoadedPlayback {
+    pub start_position: f64,
     pub metadata: AudioMetadata,
     pub decode_handle: JoinHandle<decoder::DecoderData>,
     pub shared: Arc<Shared>,
     pub output: AudioOutput,
+    pub playback: Arc<PlaybackHandle>,
     pub cancel: Option<HttpCancelHandle>,
 }
 
@@ -78,6 +81,8 @@ impl InnerPlayer {
     /// 调用方负责在工作线程 join 这些 handle，主线程持锁阶段不阻塞
     /// 返回旧线程集合与本次 load 的 token（token 用于校验本次 load 是否已被取代）
     pub fn take_for_async_load(&mut self, handle: HttpCancelHandle) -> (OldThreads, u64) {
+        self.transitioning.store(false, Ordering::Release);
+        self.transition_dsp = None;
         // 自增 token：本次 load 的标识；任何并发的更早 commit_loaded 比较时会发现不匹配
         let token = self.load_token.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(previous) = self.pending_load_handle.replace(handle) {
@@ -152,7 +157,10 @@ impl InnerPlayer {
     /// 返回 None 表示当前没有解码线程（空闲 / 已停止 / 正在异步加载被 load 取走），
     /// 此时不做任何副作用——尤其不能 bump token，否则会误杀在途的 load
     pub fn take_for_async_seek(&mut self) -> Option<SeekTake> {
+        self.transitioning.store(false, Ordering::Release);
+        self.transition_dsp = None;
         self.decoder_thread.as_ref()?;
+        let output = self.output.take()?;
 
         // 与 load 共用同一 token 序列：commit_seeked 时比对，防止 seek 期间发生的
         // load/stop 完成后被本次 seek 的 commit 覆盖（旧曲复活 + 新解码线程泄漏）
@@ -199,25 +207,31 @@ impl InnerPlayer {
             current_source: self.current_source.clone(),
             was_playing: self.state == PlayerState::Playing,
             original_sample_rate: self.original_sample_rate,
-            output_sample_rate: self.output_sample_rate(),
-            output_channels: self.output_channels(),
+            original_bits: self.original_bits,
+            output,
+            fft: Arc::clone(&self.fft),
             token,
             equalizer: Arc::clone(&self.equalizer),
             tempo: Arc::clone(&self.tempo),
         })
     }
 
-    /// seek 三段式的最后一段：主线程持锁，attach 新 sink + 新解码线程
-    ///
-    /// `output` 为输出重建（`reinit_output`）时新建的输出，seek 本身传 `None` 沿用现有输出。
-    /// 返回 false 表示本次 seek 已被更新的 load/seek/stop 取代，结果被丢弃
+    /// 提交仍属于当前定位的输出和解码会话
+    /// @param token - 定位操作代次
+    /// @param position_secs - 请求的源位置秒数
+    /// @param shared - 新会话的音频队列
+    /// @param handle - 已启动的解码线程
+    /// @param output - 已协商的输出设备
+    /// @param playback - 新建的播放控制句柄
+    /// @returns 定位结果仍有效且已提交时为真
     pub fn commit_seeked(
         &mut self,
         token: u64,
         position_secs: f64,
         shared: Arc<Shared>,
         handle: JoinHandle<decoder::DecoderData>,
-        output: Option<AudioOutput>,
+        output: AudioOutput,
+        playback: Arc<PlaybackHandle>,
     ) -> Result<bool> {
         // 抢占检查：与 commit_loaded 同款，不一致则丢弃本次 seek 结果
         if token != self.load_token.load(Ordering::Acquire) {
@@ -227,16 +241,14 @@ impl InnerPlayer {
             return Ok(false);
         }
 
-        if let Some(out) = output {
-            self.output = Some(out);
-        }
-        let reader = DecoderSource::new(Arc::clone(&shared), Arc::clone(&self.fft));
+        shared.vocal_balance.set_target(self.vocal_balance);
         let was_paused = self.state == PlayerState::Paused;
-        let volume = self.target_volume;
-        let playback = {
-            let output = self.ensure_output(None)?;
-            Arc::new(PlaybackHandle::attach(output, reader, volume, was_paused)?)
-        };
+        if let Err(error) = playback.activate(self.target_volume, was_paused) {
+            shared.stop();
+            self.enter_paused_for_recovery();
+            return Err(error);
+        }
+        self.output = Some(output);
 
         self.playback = Some(playback);
         self.shared = Some(shared);
@@ -260,11 +272,12 @@ impl InnerPlayer {
         Ok(true)
     }
 
-    /// load 的下半部分：NAPI 绑定层完成异步 IO 后由主线程持锁调用
-    ///
-    /// `token` 为 take_for_async_load 时拿到的标识。本函数比对当前最新 token：
-    /// - 不一致 → 本次 load 已被更新的 load 抢占，丢弃 sink/shared，stop 解码线程后返回 None
-    /// - 一致 → 正常 attach 新资源
+    /// 检查加载代次并启用准备好的输出与解码资源
+    /// @param token - 启动加载时的操作代次
+    /// @param source - 实际播放的路径或网络地址
+    /// @param auto_play - 提交后是否立即播放
+    /// @param loaded - 已完成异步准备的会话
+    /// @returns 当前音源的元信息，过期加载返回空值
     pub fn commit_loaded(
         &mut self,
         token: u64,
@@ -273,10 +286,12 @@ impl InnerPlayer {
         loaded: LoadedPlayback,
     ) -> Result<Option<AudioMetadata>> {
         let LoadedPlayback {
+            start_position,
             mut metadata,
             decode_handle,
             shared,
             output,
+            playback,
             cancel,
         } = loaded;
         // 抢占检查：比对最新 token，不等说明已有更新的 load 在路上 / 已 commit
@@ -292,24 +307,27 @@ impl InnerPlayer {
             return Ok(None);
         }
 
+        shared.vocal_balance.set_target(self.vocal_balance);
+        shared.set_normalization_enabled(self.normalization_enabled);
+        if let Err(error) = playback.activate(self.target_volume, !auto_play) {
+            if let Some(handle) = cancel {
+                handle.cancel();
+            }
+            shared.stop();
+            return Err(error);
+        }
         self.pending_load_handle = cancel;
         self.output = Some(output);
-
-        let reader = DecoderSource::new(Arc::clone(&shared), Arc::clone(&self.fft));
-        let volume = self.target_volume;
-        let playback = {
-            let output = self.ensure_output(None)?;
-            Arc::new(PlaybackHandle::attach(output, reader, volume, !auto_play)?)
-        };
 
         self.playback = Some(playback);
         self.shared = Some(shared);
         self.decoder_thread = Some(decode_handle);
-        self.seek_base = 0.0;
+        self.seek_base = start_position;
         self.current_source = Some(source.to_string());
 
         self.audio_duration = metadata.duration_secs;
         self.original_sample_rate = metadata.original_sample_rate;
+        self.original_bits = metadata.bits_per_sample;
         self.cover_raw = metadata.cover_raw.take();
 
         if auto_play {

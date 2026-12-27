@@ -1,11 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use super::events::playback_completion_event;
 use super::{InnerPlayer, PlayerEvent, PlayerState};
-use crate::playback::PlaybackHandle;
+use crate::output::playback::PlaybackHandle;
 
 /// 渐变步数
 const FADE_STEPS: u32 = 20;
@@ -98,6 +98,7 @@ impl InnerPlayer {
             Some(s) => Arc::clone(s),
             None => return,
         };
+        let transitioning = Arc::clone(&self.transitioning);
         let cb = match &self.event_callback {
             Some(cb) => Arc::clone(cb),
             None => return,
@@ -105,32 +106,43 @@ impl InnerPlayer {
         let seek_base = self.seek_base;
         let duration = self.duration();
         let playback = self.playback.as_ref().map(Arc::clone);
+        let generation = self.playback_generation();
 
         let handle = thread::spawn(move || {
             // 停滞检测：消费计数连续 STALL_THRESHOLD_TICKS 次未变 + 缓冲区非空 → sink 静默死亡
             const STALL_THRESHOLD_TICKS: u32 = 6; // 6 * 200ms = 1.2s
             let mut last_consumed = shared.samples_consumed_count();
             let mut stall_ticks: u32 = 0;
+            let mut diagnostic_ticks: u32 = 0;
 
             while !stop_flag.load(Ordering::Relaxed) {
+                diagnostic_ticks += 1;
+                if diagnostic_ticks == 25 || shared.is_all_consumed() {
+                    let underruns = shared.take_underruns();
+                    if underruns > 0 {
+                        tracing::warn!(
+                            underruns,
+                            sample_rate = shared.sample_rate(),
+                            channels = shared.channels(),
+                            "音频输出供数不足"
+                        );
+                    }
+                    diagnostic_ticks = 0;
+                }
                 let consumed = shared.samples_consumed_count();
                 let position = seek_base + shared.consumed_position();
-                cb(PlayerEvent::Position { position, duration });
+                cb(PlayerEvent::Position { position, duration }, generation);
 
                 // 检测播放结束：all_consumed 表示输出回调已消费完所有数据
-                if shared.is_all_consumed() {
-                    // 解码因读取失败中止且距末尾尚远 → 音源失效，前端重新解析地址续播；
-                    // 距末尾 3s 内的失败按正常结束处理——Content-Length 偏大的转码源
-                    // 在曲尾必然提前 EOF，整曲重载只会带来一轮无意义抖动。
-                    // duration 未知（直播流等）时无"末尾"概念，失败一律上报
-                    cb(playback_completion_event(&shared, duration, position));
-                    cb(PlayerEvent::StateChanged {
-                        state: PlayerState::Stopped,
-                    });
+                if shared.is_all_consumed() && !transitioning.load(Ordering::Acquire) {
                     // 自然结束后立即停掉音频客户端：流保持运行会持续占用音频设备，阻止系统睡眠
                     if let Some(playback) = &playback {
                         playback.pause();
                     }
+                    cb(
+                        playback_completion_event(&shared, duration, position),
+                        generation,
+                    );
                     break;
                 }
 
@@ -138,7 +150,7 @@ impl InnerPlayer {
                 if consumed == last_consumed && !shared.is_buffer_empty() {
                     stall_ticks += 1;
                     if stall_ticks >= STALL_THRESHOLD_TICKS {
-                        cb(PlayerEvent::OutputStalled);
+                        cb(PlayerEvent::OutputStalled, generation);
                         // 发完归零，依赖主进程冷却防抖
                         stall_ticks = 0;
                     }
@@ -179,12 +191,13 @@ impl InnerPlayer {
             Some(cb) => Arc::clone(cb),
             None => return,
         };
+        let generation = self.playback_generation();
 
         let handle = thread::spawn(move || {
             while !stop_flag.load(Ordering::Relaxed) {
                 if fft_enabled.load(Ordering::Relaxed) {
                     let (ldata, rdata) = fft.analyze();
-                    cb(PlayerEvent::FftData { ldata, rdata });
+                    cb(PlayerEvent::FftData { ldata, rdata }, generation);
                 }
                 sleep_unless_stopped(&stop_flag, Duration::from_millis(50));
             }

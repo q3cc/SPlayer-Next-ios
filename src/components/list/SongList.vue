@@ -124,7 +124,8 @@ const goAlbum = (item: Track): void => {
 };
 
 /** 排序字段 */
-const { sortField, sortOrder } = storeToRefs(status);
+const sortField = ref<SortField>("none");
+const sortOrder = ref<"asc" | "desc">("asc");
 
 /** 字段文案 key 映射 */
 const sortFieldLabelKeyMap: Record<SortField, string> = {
@@ -282,7 +283,7 @@ const onTrackDblClick = (item: Track, index: number): void => {
     void player.playNow(item, props.playbackContext);
     return;
   }
-  void player.playFrom(sortedItems.value, index, props.playbackContext);
+  void player.playFrom(sortedItems.value, { startIndex: index, context: props.playbackContext });
 };
 
 const emit = defineEmits<{
@@ -294,6 +295,9 @@ const emit = defineEmits<{
 onActivated(batch.exit);
 
 defineExpose({
+  getScrollTop: () => virtualListRef.value?.getScrollTop() ?? 0,
+  restoreScrollTop: (top: number, complete: boolean) =>
+    virtualListRef.value?.restoreScrollTop(top, complete),
   /** 进入批量管理模式 */
   enterBatch: batch.enter,
 });

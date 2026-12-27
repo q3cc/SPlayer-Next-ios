@@ -1,5 +1,5 @@
 import { ElectronAPI } from "@electron-toolkit/preload";
-import { PlayerApi, TrackSource } from "@shared/types/player";
+import { MotionCoverSource, PlayerApi, Track, TrackSource } from "@shared/types/player";
 import {
   ConfigApi,
   ExternalApiStatus,
@@ -26,12 +26,14 @@ import { RecognitionApi } from "@shared/types/recognition";
 import { LastfmApi } from "@shared/types/lastfm";
 import { IpcResponse } from "@shared/types/player";
 import { StatsApi } from "@shared/types/stats";
-import { UpdateApi } from "@shared/types/update";
+import { UpdateApi } from "@shared/types/desktopUpdate";
 import { CloudUploadApi } from "@shared/types/cloudUpload";
 import { CommentsApi } from "@shared/types/comment";
 import { AiModelApi } from "@shared/types/ai";
 import { PlaylistApi } from "@shared/types/playlist";
 import { OpenccApi } from "@shared/types/opencc";
+import type { AutoMixApi } from "@shared/types/automix";
+import type { VocalBalanceApi } from "@shared/types/vocalBalance";
 
 declare global {
   interface Window {
@@ -39,6 +41,8 @@ declare global {
     api: {
       config: ConfigApi;
       player: PlayerApi;
+      automix: AutoMixApi;
+      vocalBalance: VocalBalanceApi;
       system: {
         installType: "nsis" | "portable" | "appx" | "dmg" | "appimage" | "ipa";
         platform: NodeJS.Platform | "ios";
@@ -49,6 +53,7 @@ declare global {
         };
         toggleDevTools: () => Promise<void>;
         showInExplorer: (filePath: string) => Promise<void>;
+        copyTrackFile: (track: Track) => Promise<boolean>;
         openLogsDir: () => Promise<string>;
         setLocale: (locale: LocaleCode) => void;
         focusMainWindow: () => Promise<void>;
@@ -61,7 +66,8 @@ declare global {
         saveFile: (
           data: ArrayBuffer,
           fileName: string,
-        ) => Promise<{ success: boolean; path?: string; error?: string }>;
+          title: string,
+        ) => Promise<{ success: boolean; path?: string; canceled?: boolean; error?: string }>;
         relaunch: () => Promise<void>;
         testNetworkProxy: () => Promise<boolean>;
         onProtocolUrl: (callback: (url: string) => void) => () => void;
@@ -84,6 +90,9 @@ declare global {
       opencc: OpenccApi;
       comments: CommentsApi;
       download: DownloadApi;
+      motionCover: {
+        resolve: (track: Track, source: MotionCoverSource) => Promise<string | null>;
+      };
       theme: {
         pickBackgroundImage: () => Promise<string | null>;
         clearBackgroundImages: () => Promise<void>;
@@ -97,10 +106,19 @@ declare global {
         resetDir: () => Promise<string>;
         song: {
           lookup: (cacheKey: string) => Promise<string | null>;
+          /**
+           * 下载歌曲到缓存并按预载消费者保留文件
+           * @param cacheKey - 音源与音质对应的缓存键
+           * @param source - 歌曲来源
+           * @param streamUrl - 下载地址
+           * @param preloadId - 可选的预载消费者标识，用于租约保留和独立取消
+           * @returns 缓存文件路径，失败或取消时返回 null
+           */
           fetch: (
             cacheKey: string,
             source: TrackSource,
             streamUrl: string,
+            preloadId?: string,
           ) => Promise<string | null>;
           cancel: (cacheKey: string) => Promise<void>;
         };

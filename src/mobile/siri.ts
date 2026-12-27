@@ -47,7 +47,10 @@ const adopt = async (snapshot: SiriSnapshot): Promise<void> => {
     const track = snapshot.queue[current];
     const media = useMediaStore();
     const changed = !media.track || key(media.track) !== key(track);
-    if (changed || status.trackLoading || lyricTrack === null) adoptNativePlayback();
+    if (changed || status.trackLoading || lyricTrack === null)
+      adoptNativePlayback(
+        native && native.state !== "loading" ? native.state === "playing" : snapshot.playing,
+      );
     playbackQueue.setQueue(snapshot.queue);
     status.playIndex = current;
     if (snapshot.repeatMode) status.repeatMode = snapshot.repeatMode;

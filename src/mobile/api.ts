@@ -191,6 +191,23 @@ const mobileStreaming = new Proxy(
   {},
   {
     get: (_, property: string) => {
+      if (property === "onSyncState" || property === "onFavoriteChanged") {
+        return (listener: (value: never) => void) => {
+          let active = true;
+          let stop: (() => void) | undefined;
+          void loadStreaming().then((streaming) => {
+            if (active)
+              stop = streaming[property](
+                listener as Parameters<StreamingApi["onSyncState"]>[0] &
+                  Parameters<StreamingApi["onFavoriteChanged"]>[0],
+              );
+          });
+          return () => {
+            active = false;
+            stop?.();
+          };
+        };
+      }
       if (property === "onLibraryUpdated") {
         return (listener: (serverId: string) => void) => {
           streamingListeners.add(listener);

@@ -79,7 +79,7 @@ const handleQuickAddFolder = async (): Promise<void> => {
 // 播放全部
 const handlePlayAll = (): void => {
   if (tracks.value.length === 0) return;
-  player.playFrom(tracks.value, 0, playbackContext.value);
+  player.playFrom(tracks.value, { startIndex: 0, context: playbackContext.value });
 };
 
 // 扫描进度百分比
@@ -129,7 +129,6 @@ const handleMoreMenu = (key: string): void => {
 
 // 进入页面时初始化
 onMounted(async () => {
-  libraryStore.subscribeScanProgress();
   if (!initialized.value) {
     await libraryStore.load();
   }
@@ -137,10 +136,6 @@ onMounted(async () => {
   if (scanDirs.value.length > 0) {
     libraryStore.startScan(tracks.value.length > 0);
   }
-});
-
-onUnmounted(() => {
-  libraryStore.unsubscribeScanProgress();
 });
 </script>
 

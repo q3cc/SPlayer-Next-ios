@@ -2,7 +2,13 @@ import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { join } from "@tauri-apps/api/path";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readDir, remove, stat } from "@tauri-apps/plugin-fs";
-import type { AlbumSummary, ArtistSummary, LibraryApi, ScanProgress } from "@shared/types/library";
+import type {
+  ScannedFolder,
+  AlbumSummary,
+  ArtistSummary,
+  LibraryApi,
+  ScanProgress,
+} from "@shared/types/library";
 import type { Track } from "@shared/types/player";
 import { startFolderTrace } from "./folderTrace";
 import { isAndroid } from "./platform";
@@ -237,6 +243,50 @@ export const mobileLibrary: LibraryApi = {
   },
   cancelScan: async () => success(),
   getTracks: async () => success(tracks),
+  quickSearch: async (keyword) => {
+    const query = keyword.trim().toLocaleLowerCase();
+    const [songs, albums, artists] = await Promise.all([
+      mobileLibrary.searchTracks(query),
+      mobileLibrary.getAlbums(),
+      mobileLibrary.getArtists(),
+    ]);
+    return success({
+      tracks: (songs.data ?? []).slice(0, 20),
+      albums: (albums.data ?? [])
+        .filter((album) => album.name.toLocaleLowerCase().includes(query))
+        .slice(0, 10),
+      artists: (artists.data ?? [])
+        .filter((artist) => artist.name.toLocaleLowerCase().includes(query))
+        .slice(0, 10),
+    });
+  },
+  getScannedFolders: async () => {
+    const roots: ScannedFolder[] = [];
+    const folders = new Map<string, ScannedFolder>();
+    for (const directory of scanDirs) {
+      const root = { name: pathName(directory), path: directory };
+      roots.push(root);
+      folders.set(directory, root);
+    }
+    for (const track of tracks) {
+      const file = track.path;
+      if (!file) continue;
+      const directory = scanDirs.find((dir) => isWithin(file, dir));
+      if (!directory) continue;
+      let parent = folders.get(directory)!;
+      for (const name of file.slice(directory.length).split("/").slice(0, -1).filter(Boolean)) {
+        const path = parent.path.replace(/\/$/, "") + "/" + name;
+        let folder = folders.get(path);
+        if (!folder) {
+          folder = { name: pathName(path), path };
+          (parent.children ??= []).push(folder);
+          folders.set(path, folder);
+        }
+        parent = folder;
+      }
+    }
+    return success(roots);
+  },
   getAlbums: async () => {
     const groups = new Map<string, AlbumSummary>();
     for (const track of tracks) {

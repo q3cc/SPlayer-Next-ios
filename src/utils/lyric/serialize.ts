@@ -5,9 +5,10 @@
  * 走 parse → 重序列化，[ti:]/[ar:] 等信息头天然被丢弃，内容只剩歌词
  */
 
-import type { LyricFormat, LyricInput } from "@shared/types/lyrics";
+import type { LyricFormat, LyricInput } from "lyric-kit";
+
 import type { DownloadLyricFormat } from "@shared/types/download";
-import { parseLyric, toEnhancedLRC, toLRC, toTTML } from "lyric-kit";
+import { applyTimestampOffset, parseLyric, toEnhancedLRC, toLRC, toTTML } from "lyric-kit";
 
 /**
  * 把下载到的歌词序列化为指定格式
@@ -19,7 +20,7 @@ import { parseLyric, toEnhancedLRC, toLRC, toTTML } from "lyric-kit";
  * @returns 歌词文本；无有效内容返回 null
  */
 export const buildDownloadLyric = (
-  input: LyricInput,
+  input: LyricInput & { timeShiftMs?: number },
   mainFormat: LyricFormat,
   target: DownloadLyricFormat | "ttml",
 ): string | null => {
@@ -32,7 +33,14 @@ export const buildDownloadLyric = (
     romajiFormat: input.romajiFormat,
   });
   if (result.lines.length === 0) return null;
-  if (target === "ttml") return toTTML(result);
-  const content = target === "enhanced-lrc" ? toEnhancedLRC(result.lines) : toLRC(result.lines);
+  if (input.timeShiftMs) applyTimestampOffset(result.lines, input.timeShiftMs);
+  if (target === "ttml") {
+    return mainFormat === "ttml" ? input.content.trim() : toTTML(result);
+  }
+  // 下载歌词会再次载入，保留辅助行归属及逐字时间边界
+  const content =
+    target === "enhanced-lrc"
+      ? toEnhancedLRC(result.lines, { roundTrip: true })
+      : toLRC(result.lines, { roundTrip: true });
   return content.trim() ? content : null;
 };

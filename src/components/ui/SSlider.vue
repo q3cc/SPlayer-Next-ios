@@ -22,14 +22,22 @@ export interface SSliderProps {
   trackHeight?: number;
   /** 拖拽点大小（px） */
   thumbSize?: number;
+  /** 悬停或拖拽时展开到的轨道粗细（px） */
+  hoverTrackHeight?: number;
+  /** 完全隐藏拖拽点 */
+  hideThumb?: boolean;
   /** 刻度标记：{ 值: 标签 } */
   marks?: Record<number, string>;
+  /** 在水平轨道上显示 marks 对应的刻度点 */
+  dots?: boolean;
   /** 垂直方向 */
   vertical?: boolean;
   /** 中心填充 */
   centerFill?: boolean;
   /** 封面主题模式 */
   cover?: boolean;
+  /** 过渡发光模式 */
+  glow?: boolean;
 }
 
 const props = withDefaults(defineProps<SSliderProps>(), {
@@ -44,10 +52,13 @@ const props = withDefaults(defineProps<SSliderProps>(), {
   popoverOffset: 8,
   trackHeight: 4,
   thumbSize: 14,
+  hoverTrackHeight: undefined,
+  hideThumb: false,
   marks: undefined,
   vertical: false,
   centerFill: false,
   cover: false,
+  glow: false,
 });
 
 const emit = defineEmits<{
@@ -149,7 +160,21 @@ const centerFillStyle = computed(() => {
 });
 
 /** 拖拽点是否可见（始终显示 / hover / 拖拽中） */
-const thumbVisible = computed(() => props.alwaysShowThumb || isHovering.value || isDragging.value);
+const thumbVisible = computed(
+  () =>
+    !props.hideThumb &&
+    (props.alwaysShowThumb || isHovering.value || isDragging.value) &&
+    !props.glow,
+);
+
+/** 当前轨道粗细，悬停或拖拽时展开 */
+const currentTrackSize = computed(() => {
+  const expanded = props.hoverTrackHeight && (isHovering.value || isDragging.value);
+  return `${expanded ? props.hoverTrackHeight : props.trackHeight}px`;
+});
+
+/** 触摸区域粗细，需容纳拖拽点与展开后的轨道 */
+const hitboxSize = computed(() => `${Math.max(props.thumbSize, props.hoverTrackHeight ?? 0)}px`);
 
 /** 将值转换为轨道上的百分比位置 */
 const toPercent = (value: number): number => ((value - props.min) / (props.max - props.min)) * 100;
@@ -220,7 +245,13 @@ const calcValueFromEvent = (e: MouseEvent | TouchEvent): number => {
 
 /** 按下：开始拖拽，捕获指针 */
 const onPointerDown = (e: PointerEvent): void => {
-  if (props.disabled || activePointerId !== undefined || !e.isPrimary || e.button !== 0) return;
+  if (
+    props.disabled ||
+    activePointerId !== undefined ||
+    (e.pointerType === "touch" && !e.isPrimary) ||
+    e.button !== 0
+  )
+    return;
   e.preventDefault();
   activePointerId = e.pointerId;
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -249,6 +280,7 @@ const onPointerUp = (e: PointerEvent): void => {
   emit("dragEnd", dragValue.value);
 };
 
+/** 系统取消触摸或失去指针捕获时恢复外部值 */
 const onPointerCancel = (e: PointerEvent): void => {
   if (e.pointerId !== activePointerId) return;
   activePointerId = undefined;
@@ -264,6 +296,8 @@ const onPointerCancel = (e: PointerEvent): void => {
     :class="[
       disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer',
       vertical ? 'flex flex-col items-center h-full' : '',
+      glow ? 's-slider--glow' : '',
+      cover ? 's-slider--cover' : '',
     ]"
     :style="{
       '--s-slider-progress': progressPercent,
@@ -277,7 +311,7 @@ const onPointerCancel = (e: PointerEvent): void => {
       v-if="!vertical"
       ref="trackRef"
       class="s-slider-hitbox s-slider-hitbox-horizontal relative flex items-center touch-none"
-      :style="{ height: `${thumbSize}px` }"
+      :style="{ height: hitboxSize }"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
@@ -285,34 +319,46 @@ const onPointerCancel = (e: PointerEvent): void => {
       @lostpointercapture="onPointerCancel"
     >
       <div
-        class="s-slider-track absolute left-0 right-0 rounded-full"
+        class="s-slider-track absolute left-0 right-0 rounded-full transition-[height] duration-280 ease-out"
         :class="cover ? 'bg-cover/25' : 'bg-on-surface/12'"
-        :style="{ height: `${trackHeight}px` }"
+        :style="{ height: currentTrackSize }"
       />
       <!-- 中心刻度线（仅 centerFill 模式） -->
       <div
-        v-if="centerFill"
+        v-if="centerFill && !dots"
         class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-0.5 rounded-full bg-on-surface/20"
         :style="{ height: `${trackHeight + 6}px` }"
       />
-      <!-- 填充：从左侧 / 中点 -->
-      <div
-        class="s-slider-fill absolute rounded-full"
-        :class="cover ? 'bg-cover/100' : 'bg-primary'"
-        :style="
-          centerFill
-            ? {
-                height: `${trackHeight}px`,
-                left: centerFillStyle.start,
-                width: centerFillStyle.length,
-              }
-            : {
-                height: `${trackHeight}px`,
-                left: '0',
-                width: 'var(--s-slider-progress)',
-              }
-        "
-      />
+      <!-- 填充 -->
+      <div class="s-slider-fill-glow absolute inset-0 flex items-center pointer-events-none">
+        <div
+          class="s-slider-fill absolute rounded-full transition-[height] duration-280 ease-out"
+          :class="cover ? 'bg-cover/100' : 'bg-primary'"
+          :style="
+            centerFill
+              ? {
+                  height: currentTrackSize,
+                  left: centerFillStyle.start,
+                  width: centerFillStyle.length,
+                }
+              : {
+                  height: currentTrackSize,
+                  left: '0',
+                  width: '100%',
+                  clipPath: 'inset(0 calc(100% - var(--s-slider-progress)) 0 0 round 9999px)',
+                }
+          "
+        />
+      </div>
+      <template v-if="dots">
+        <span
+          v-for="(_, key) in marks"
+          :key="key"
+          aria-hidden="true"
+          class="pointer-events-none absolute size-1.5 rounded-full -translate-x-1/2 bg-surface-bright border border-solid border-on-surface-variant/55"
+          :style="{ left: `clamp(0.1875rem, ${toPercent(Number(key))}%, calc(100% - 0.1875rem))` }"
+        />
+      </template>
       <div
         class="s-slider-thumb absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
         :class="[
@@ -335,7 +381,7 @@ const onPointerCancel = (e: PointerEvent): void => {
       v-else
       ref="trackRef"
       class="s-slider-hitbox relative flex justify-center h-full touch-none"
-      :style="{ width: `${thumbSize}px` }"
+      :style="{ width: hitboxSize }"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
@@ -343,9 +389,9 @@ const onPointerCancel = (e: PointerEvent): void => {
       @lostpointercapture="onPointerCancel"
     >
       <div
-        class="s-slider-track absolute top-0 bottom-0 rounded-full"
+        class="s-slider-track absolute top-0 bottom-0 rounded-full transition-[width] duration-280 ease-out"
         :class="cover ? 'bg-cover/25' : 'bg-on-surface/12'"
-        :style="{ width: `${trackHeight}px` }"
+        :style="{ width: currentTrackSize }"
       />
       <!-- 中心刻度线（仅 centerFill 模式） -->
       <div
@@ -353,24 +399,27 @@ const onPointerCancel = (e: PointerEvent): void => {
         class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-0.5 rounded-full bg-on-surface/20"
         :style="{ width: `${trackHeight + 6}px` }"
       />
-      <!-- 填充：从底部 / 中点向上 -->
-      <div
-        class="s-slider-fill absolute rounded-full"
-        :class="cover ? 'bg-cover/100' : 'bg-primary'"
-        :style="
-          centerFill
-            ? {
-                width: `${trackHeight}px`,
-                bottom: centerFillStyle.start,
-                height: centerFillStyle.length,
-              }
-            : {
-                width: `${trackHeight}px`,
-                bottom: '0',
-                height: 'var(--s-slider-progress)',
-              }
-        "
-      />
+      <!-- 填充 -->
+      <div class="s-slider-fill-glow absolute inset-0 flex justify-center pointer-events-none">
+        <div
+          class="s-slider-fill absolute rounded-full transition-[width] duration-280 ease-out"
+          :class="cover ? 'bg-cover/100' : 'bg-primary'"
+          :style="
+            centerFill
+              ? {
+                  width: currentTrackSize,
+                  bottom: centerFillStyle.start,
+                  height: centerFillStyle.length,
+                }
+              : {
+                  width: currentTrackSize,
+                  bottom: '0',
+                  height: '100%',
+                  clipPath: 'inset(calc(100% - var(--s-slider-progress)) 0 0 0 round 9999px)',
+                }
+          "
+        />
+      </div>
       <div
         class="s-slider-thumb absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
         :class="[
@@ -394,7 +443,12 @@ const onPointerCancel = (e: PointerEvent): void => {
       <span
         v-for="(label, key) in marks"
         :key="key"
-        class="absolute text-xs text-on-surface-variant/50 leading-none select-none whitespace-nowrap cursor-pointer hover:text-on-surface-variant/80 transition-colors"
+        class="absolute text-xs leading-none select-none whitespace-nowrap cursor-pointer transition-colors"
+        :class="
+          dots
+            ? 'text-on-surface-variant hover:text-primary'
+            : 'text-on-surface-variant/50 hover:text-on-surface-variant/80'
+        "
         :style="{
           left: `${toPercent(Number(key))}%`,
           translate:
@@ -459,6 +513,41 @@ const onPointerCancel = (e: PointerEvent): void => {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 发光放外层，避免被裁切 */
+.s-slider-fill-glow {
+  --s-slider-glow: 0.4;
+  --s-slider-glow-color: var(--s-primary);
+  transition: filter 0.4s ease;
+
+  .dark & {
+    --s-slider-glow: 1;
+  }
+
+  .s-slider--cover & {
+    --s-slider-glow: 1;
+    --s-slider-glow-color: var(--s-cover);
+  }
+
+  .s-slider--glow & {
+    filter: drop-shadow(0 0 3px rgb(var(--s-slider-glow-color) / calc(0.8 * var(--s-slider-glow))))
+      drop-shadow(0 0 8px rgb(var(--s-slider-glow-color) / calc(0.35 * var(--s-slider-glow))));
+    animation: s-slider-breathe 1.4s ease-in-out infinite alternate;
+
+    @media (prefers-reduced-motion: reduce) {
+      animation: none;
+    }
+  }
+}
+
+@keyframes s-slider-breathe {
+  to {
+    filter: drop-shadow(0 0 4px rgb(var(--s-slider-glow-color) / calc(0.95 * var(--s-slider-glow))))
+      drop-shadow(0 0 12px rgb(var(--s-slider-glow-color) / calc(0.5 * var(--s-slider-glow))));
+  }
+}
+</style>
 
 <style>
 @media (any-pointer: coarse) {

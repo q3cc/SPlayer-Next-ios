@@ -14,6 +14,7 @@ const avatarUrl = ref("");
 const refreshing = ref(false);
 const createError = ref(false);
 let generation = 0;
+let request: AbortController | undefined;
 let checkingGeneration: number | undefined;
 
 const tip = computed(() => {
@@ -35,7 +36,9 @@ const refresh = async (): Promise<void> => {
   nickname.value = "";
   avatarUrl.value = "";
   try {
-    const result = await props.adapter.create();
+    request?.abort();
+    request = new AbortController();
+    const result = await props.adapter.create(request.signal);
     if (current !== generation || !props.active) return;
     if (!result.key || !result.content) throw new Error("二维码响应为空");
     key.value = result.key;
@@ -88,6 +91,8 @@ const poll = async (): Promise<void> => {
       return;
     }
     if (result.state === "success") {
+      await props.adapter.commit?.(checkedKey);
+      if (!props.active || current !== generation) return;
       pause();
       key.value = "";
       emit("success");
@@ -108,6 +113,7 @@ watch(
     if (active) void refresh();
     else {
       generation++;
+      request?.abort();
       refreshing.value = false;
       key.value = "";
       pause();
@@ -118,6 +124,7 @@ watch(
 
 onBeforeUnmount(() => {
   generation++;
+  request?.abort();
   pause();
 });
 
