@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "@shared/types/player";
 
 const mocks = vi.hoisted(() => ({
+  playerSettings: { autoPlay: false, rememberLastTrack: true },
   status: {
     state: "idle",
     position: 25000,
@@ -31,7 +32,7 @@ vi.mock("@/stores/status", () => ({ useStatusStore: () => mocks.status }));
 vi.mock("@/stores/media", () => ({ useMediaStore: () => mocks.media }));
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: () => ({
-    system: { player: { autoPlay: false, rememberLastTrack: true } },
+    system: { player: mocks.playerSettings },
     preset: {},
   }),
 }));
@@ -66,6 +67,8 @@ beforeEach(() => {
     artists: [],
     duration: 180000,
   };
+  mocks.playerSettings.rememberLastTrack = true;
+  mocks.status.duration = 180000;
   mocks.status.position = 25000;
   mocks.status.state = "idle";
   mocks.status.trackLoading = false;
@@ -133,6 +136,33 @@ describe("冷启动恢复", () => {
     await restoring;
     expect(mocks.play).not.toHaveBeenCalled();
     expect(mocks.status.state).toBe("paused");
+  });
+
+  it("冷启动未解析到音源时保留曲目时长，重试仍从上次进度播放", async () => {
+    const player = await import("./index");
+    mocks.status.duration = 0;
+    mocks.resolve.mockResolvedValueOnce(null);
+    await player.restoreLastTrack();
+    expect(mocks.status.state).toBe("idle");
+    expect(mocks.status.position).toBe(25000);
+    expect(mocks.status.duration).toBe(180000);
+    await player.play();
+    expect(mocks.load).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ startPosition: 25000, autoPlay: true }),
+    );
+    expect(mocks.status.state).toBe("playing");
+  });
+
+  it("关闭进度记忆后，音源恢复失败再重试也从头播放", async () => {
+    const player = await import("./index");
+    mocks.playerSettings.rememberLastTrack = false;
+    mocks.resolve.mockResolvedValueOnce(null);
+    await player.restoreLastTrack();
+    expect(mocks.status.position).toBe(0);
+    await player.play();
+    expect(mocks.load).toHaveBeenCalledOnce();
+    expect(mocks.load.mock.calls[0][1].startPosition).toBeUndefined();
   });
 
   it("恢复失败保留记忆位置，用户再次播放时重新解析", async () => {

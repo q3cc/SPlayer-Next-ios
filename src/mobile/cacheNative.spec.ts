@@ -1,10 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-const { files, meta, fetchWithProxy, writeFile, remove } = vi.hoisted(() => {
+const { files, exists, meta, fetchWithProxy, writeFile, remove } = vi.hoisted(() => {
   const files = new Map<string, Uint8Array>();
   const values = new Map<string, unknown>();
   return {
     files,
+    exists: vi.fn(async (path: string) => {
+      if (!path.startsWith("/app/cache/")) throw new Error("forbidden path");
+      return files.has(path);
+    }),
     meta: {
       keys: vi.fn(async () => [...values.keys()]),
       getItem: vi.fn(async (key: string) => values.get(key) ?? null),
@@ -31,7 +35,7 @@ vi.mock("@tauri-apps/api/path", () => ({
   join: async (...parts: string[]) => parts.join("/"),
 }));
 vi.mock("@tauri-apps/plugin-fs", () => ({
-  exists: async (path: string) => files.has(path),
+  exists,
   mkdir: vi.fn(),
   remove,
   rename: async (from: string, to: string) => {
@@ -45,8 +49,10 @@ vi.mock("./shims/store", () => ({
   store: { get: (key: string) => (key === "cache.songCache.enabled" ? true : 10) },
 }));
 
-beforeEach(() => {
+beforeEach(async () => {
   files.clear();
+  exists.mockClear();
+  await meta.clear();
   meta.keys.mockClear();
   meta.getItem.mockClear();
   meta.setItem.mockClear();
@@ -122,4 +128,85 @@ it("过期预读撤回不影响新一代，取消后没有半首缓存", async (
   ).toBeNull();
   expect(files.size).toBe(0);
   expect(meta.setItem).not.toHaveBeenCalled();
+});
+
+/** 用旧版绝对路径模拟 iOS 覆盖安装，文件已随数据目录移到新路径 */
+const seedPreviousCache = async () => {
+  const { mobileCache } = await import("./cache");
+  const key = "o:netease:42:hq";
+  const url = "https://example.test/silent.wav";
+  fetchWithProxy.mockResolvedValueOnce(
+    new Response(new Uint8Array([1, 2]), { headers: { "content-type": "audio/wav" } }),
+  );
+  const source = await mobileCache.song.fetch(key, "netease", url);
+  const path = source!.slice(7);
+  const name = path.split("/").at(-1)!;
+  await meta.setItem(key, {
+    key,
+    filePath: "/previous/cache/splayer-song-cache/" + name,
+    size: 2,
+    lastUsedAt: 1,
+    source: "netease",
+  });
+  exists.mockClear();
+  return { mobileCache, key, name, path, source, url };
+};
+
+it("覆盖安装后按当前目录恢复旧缓存，后续只保存相对文件名", async () => {
+  const { mobileCache, key, name, path, source } = await seedPreviousCache();
+  expect(await mobileCache.song.lookup(key)).toBe(source);
+  expect(exists).toHaveBeenCalledExactlyOnceWith(path);
+  expect(await meta.getItem(key)).toMatchObject({ filePath: name });
+  expect(await mobileCache.song.lookup(key)).toBe(source);
+  expect(fetchWithProxy).toHaveBeenCalledOnce();
+});
+
+it("迁移前清理歌曲也能删除新目录中的缓存文件", async () => {
+  const { mobileCache, path } = await seedPreviousCache();
+  await mobileCache.clear("songs");
+  expect(remove).toHaveBeenCalledExactlyOnceWith(path);
+  expect(files.size).toBe(0);
+});
+
+it("覆盖安装后重写同名缓存不会把刚写好的文件删除", async () => {
+  const { mobileCache, key, name, path, source, url } = await seedPreviousCache();
+  fetchWithProxy.mockResolvedValueOnce(new Response(new Uint8Array([3, 4, 5])));
+  expect(await mobileCache.song.fetch(key, "netease", url)).toBe(source);
+  expect(await meta.getItem(key)).toMatchObject({ filePath: name });
+  expect(files.get(path)).toEqual(new Uint8Array([3, 4, 5]));
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it("旧缓存换格式时只清理当前目录中的旧文件", async () => {
+  const { mobileCache, key, path } = await seedPreviousCache();
+  fetchWithProxy.mockResolvedValueOnce(new Response(new Uint8Array([6])));
+  const next = await mobileCache.song.fetch(key, "netease", "https://example.test/silent.flac");
+  expect(next).toMatch(/\.flac$/);
+  expect(remove).toHaveBeenCalledExactlyOnceWith(path);
+  expect(files.size).toBe(1);
+});
+
+it("拒绝读取或清理不属于当前歌曲的路径", async () => {
+  const { mobileCache, key } = await seedPreviousCache();
+  await meta.setItem(key, { key, filePath: "/app/cache/splayer-song-cache/00000000-00000000.wav" });
+  expect(await mobileCache.song.lookup(key)).toBeNull();
+  await mobileCache.clear("songs");
+  expect(exists).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it("写回缓存记录失败时仍可播放，并在下次查找时重新迁移", async () => {
+  const { mobileCache, key, source, name } = await seedPreviousCache();
+  meta.setItem.mockRejectedValueOnce(new Error("quota exceeded"));
+  expect(await mobileCache.song.lookup(key)).toBe(source);
+  expect(await mobileCache.song.lookup(key)).toBe(source);
+  expect(await meta.getItem(key)).toMatchObject({ filePath: name });
+  expect(fetchWithProxy).toHaveBeenCalledOnce();
+});
+
+it("系统清理掉缓存文件后，不使用旧路径也不返回失效地址", async () => {
+  const { mobileCache, key, path } = await seedPreviousCache();
+  files.clear();
+  expect(await mobileCache.song.lookup(key)).toBeNull();
+  expect(exists).toHaveBeenCalledExactlyOnceWith(path);
 });

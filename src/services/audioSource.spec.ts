@@ -28,6 +28,7 @@ import { resolveDownloadSource } from "./download/source";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.netease.mockReset();
   mocks.lookup.mockReset().mockResolvedValue(null);
   mocks.cacheLookup.mockReset().mockResolvedValue(null);
   mocks.settings.player.allowTrialPlay = false;
@@ -130,6 +131,30 @@ describe("优先播放下载文件", () => {
     });
     expect(result?.source).toBe("https://music/song");
     expect(mocks.netease).toHaveBeenCalledOnce();
+  });
+});
+
+describe("歌曲缓存不可用", () => {
+  const track: Track = { id: "1", title: "歌曲", source: "netease", artists: [], duration: 1000 };
+
+  it("缓存读取异常后继续解析正常音源", async () => {
+    mocks.settings.system.cache.songCache.enabled = true;
+    mocks.cacheLookup.mockRejectedValueOnce(new Error("forbidden path"));
+    mocks.netease.mockResolvedValueOnce({ available: true, url: "https://example.test/full" });
+    expect(await resolveTrackSource(track)).toMatchObject({ provider: "official" });
+    expect(mocks.netease).toHaveBeenCalledOnce();
+  });
+
+  it("缓存失效后保留平台的会员限制提示", async () => {
+    mocks.settings.system.cache.songCache.enabled = true;
+    mocks.cacheLookup.mockRejectedValueOnce(new Error("database error"));
+    mocks.netease.mockResolvedValueOnce({
+      available: false,
+      errorCode: ErrorCode.NETEASE_VIP_REQUIRED,
+    });
+    const onError = vi.fn();
+    expect(await resolveTrackSource(track, { silent: true, onError })).toBeNull();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(ErrorCode.NETEASE_VIP_REQUIRED);
   });
 });
 

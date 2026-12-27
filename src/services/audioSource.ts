@@ -371,8 +371,12 @@ export const resolveTrackSource = async (
   const cacheKey = cacheKeyForTrack(track, songLevel);
   const cacheEnabled = settings.system.cache?.songCache?.enabled === true && cacheKey !== null;
   if (cacheEnabled && !options.skipCache) {
-    const cached = await window.api.cache.song.lookup(cacheKey!);
-    if (cached) return { source: cached, fromCache: true, provider: "cache" };
+    try {
+      const cached = await window.api.cache.song.lookup(cacheKey!);
+      if (cached) return { source: cached, fromCache: true, provider: "cache" };
+    } catch (err) {
+      console.warn("[audio-source] song cache lookup failed:", err);
+    }
   }
   // 流媒体
   if (track.source === "streaming") {

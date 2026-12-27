@@ -1657,7 +1657,7 @@ export const restoreLastTrack = async (): Promise<void> => {
   }
   const token = invalidatePlaybackOperation();
   playRequested = settings.system.player.autoPlay;
-  const lastPosition = status.position;
+  const lastPosition = settings.system.player.rememberLastTrack ? status.position : 0;
   status.trackLoading = true;
   media.setTrack(lastTrack);
   media.setPlaybackContext(status.currentPlaybackContext);
@@ -1665,15 +1665,17 @@ export const restoreLastTrack = async (): Promise<void> => {
   try {
     const loaded = await loadTrackSourceWithFallback(lastTrack, {
       context: status.currentPlaybackContext,
-      startPosition:
-        settings.system.player.rememberLastTrack && lastPosition > 0 ? lastPosition : undefined,
+      startPosition: lastPosition > 0 ? lastPosition : undefined,
     });
     if (loaded.status === "cancelled") return;
     if (loaded.status === "loaded") {
       if (loaded.source.cacheRequest)
         cacheScheduler.schedule(lastTrack.id, loaded.source.cacheRequest);
     } else {
+      // 解析失败时还没进入 load，补齐时长供播放键判断是否已到曲尾
       status.state = "idle";
+      status.duration = lastTrack.duration;
+      playback.setDuration(status.duration);
       status.position = playback.setCurrentTime(lastPosition, { force: true });
     }
   } finally {
