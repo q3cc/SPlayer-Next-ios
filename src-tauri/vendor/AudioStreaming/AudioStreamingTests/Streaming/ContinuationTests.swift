@@ -107,7 +107,7 @@ final class ContinuationTests: XCTestCase {
 
     /// 用真实系统解码器验证 AAC 包表、FLAC 尾帧和采样率转换
     private func checkFile(_ ext: String, _ formatID: AudioFormatID, rate: Double, seek: Bool = false,
-                           stream: Bool = false) throws {
+                           stream: Bool = false, segment: Range<Double>? = nil) throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
         defer { try? FileManager.default.removeItem(at: url) }
         try writeFixture(url, formatID: formatID, rate: rate)
@@ -118,6 +118,7 @@ final class ContinuationTests: XCTestCase {
                                                outputAudioFormat: format.streamDescription.pointee)
         let source = FileAudioSource(url: url, underlyingQueue: DispatchQueue(label: "test.local"))
         let current = AudioEntry(source: source, entryId: AudioEntryId(id: url.path), outputAudioFormat: format)
+        current.segment = segment
         player.audioPlayingEntry = current
         player.audioReadingEntry = current
         player.setInternalState(to: .playing)
@@ -134,7 +135,8 @@ final class ContinuationTests: XCTestCase {
             return
         }
         XCTAssertTrue(decoder.openLocalFile(current))
-        XCTAssertEqual(current.duration(), 2, accuracy: 0.0001)
+        let duration = segment.map { $0.upperBound - $0.lowerBound } ?? 2
+        XCTAssertEqual(current.duration(), duration, accuracy: 0.0001)
         if seek {
             current.seekRequest.time = 1
             decoder.processSeek()
@@ -145,11 +147,16 @@ final class ContinuationTests: XCTestCase {
         XCTAssertEqual(current.framesState.queued, 0)
         player.setInternalState(to: .playing)
         XCTAssertTrue(decoder.readLocalFile(current))
-        XCTAssertEqual(current.framesState.queued, seek ? 44100 : 88200)
+        XCTAssertEqual(current.framesState.queued, Int((duration - (seek ? 1 : 0)) * 44100))
         XCTAssertEqual(Int(renderer.bufferContext.frameUsedCount), current.framesState.queued)
     }
 
     /// 模拟网络分包，EOF 后保留最后的有效音频并去掉有包表的编码填充
+    func testCueSegmentLimitsOutputAndUsesRelativeSeek() throws {
+        try checkFile("wav", kAudioFormatLinearPCM, rate: 48000, segment: 0.25 ..< 1.75)
+        try checkFile("flac", kAudioFormatFLAC, rate: 44100, seek: true, segment: 0.25 ..< 1.75)
+    }
+
     func testStreamingFLACAndAAC() throws {
         try checkFile("flac", kAudioFormatFLAC, rate: 44100, stream: true)
         try checkFile("m4a", kAudioFormatMPEG4AAC, rate: 44100, stream: true)

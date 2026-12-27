@@ -3,6 +3,7 @@ import { useSettingsStore } from "@/stores/settings";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
 import DEFAULT_COVER from "@/assets/images/song.jpg";
+import type { TitaniumRendererOptions } from "@applemusic-like-lyrics/core";
 import { neteaseCdnUrl } from "@shared/utils/neteaseCdnUrl";
 import BackgroundRender from "./MobileBackgroundRender.vue";
 
@@ -17,6 +18,17 @@ const status = useStatusStore();
 const visibility = useDocumentVisibility();
 
 const bgType = computed(() => settings.player.playerBgType as string);
+
+/** Titanium 渲染器选项，由设置面板驱动 */
+const titaniumOptions = computed<Partial<TitaniumRendererOptions>>(() => ({
+  paletteAlgorithm: settings.player.playerBgTitaniumPaletteAlgorithm,
+  grain: settings.player.playerBgTitaniumGrain,
+  sparkle: settings.player.playerBgTitaniumSparkle,
+  sheen: settings.player.playerBgTitaniumSheen,
+  metalness: settings.player.playerBgTitaniumMetalness,
+  crestShiftMs: settings.player.playerBgTitaniumCrestShiftMs,
+  dithering: settings.player.playerBgTitaniumDithering,
+}));
 
 /**
  * 背景是否就绪
@@ -50,7 +62,7 @@ onBeforeUnmount(() => clearTimeout(bgReadyTimer));
 
 // 流体背景播放态
 const bgPlaying = computed(() => {
-  if (props.reducedMotion) return false;
+  if (props.reducedMotion || settings.reducedMotion) return false;
   if (!status.isPlayerExpanded) return false;
   if (!status.isPlaying && settings.player.playerBgFreezeOnPause) return false;
   return true;
@@ -150,14 +162,19 @@ onBeforeUnmount(() => {
   <Transition v-else-if="bgType === 'animation'" name="bg-fade">
     <div v-if="bgReady" class="absolute inset-0 overflow-hidden -z-1">
       <BackgroundRender
+        :key="settings.player.playerBgRenderer"
         :active="props.active && status.isPlayerExpanded"
-        :album="media.track?.cover || DEFAULT_COVER"
+        :album="neteaseCdnUrl(media.track?.cover || DEFAULT_COVER)"
+        :render-engine="settings.player.playerBgRenderer"
+        :titanium-options="titaniumOptions"
         :playing="bgPlaying"
         :fps="settings.player.playerBgFps"
         :flow-speed="settings.player.playerBgFlowSpeed"
         :render-scale="settings.player.playerBgRenderScale"
         :has-lyric="media.parsedLyric.length > 0"
-        :enable-beat="settings.player.playerBgBeat"
+        :enable-beat="
+          settings.player.playerBgBeat && (settings.player.playerBgRenderer ?? 'mesh') === 'mesh'
+        "
       />
     </div>
   </Transition>

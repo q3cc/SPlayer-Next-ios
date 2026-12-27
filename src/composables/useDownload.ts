@@ -3,7 +3,7 @@ import type { DownloadRequest, DownloadTagOptions, DownloadTask } from "@shared/
 import { QUALITY_LABELS, type QualityLevel } from "@/utils/quality";
 import { useSettingsStore } from "@/stores/settings";
 import { useDownloadStore } from "@/stores/download";
-import { isMobile } from "@/utils/config";
+import { isMobile, isIOS } from "@/utils/config";
 import { toast } from "@/composables/useToast";
 
 /** 下载选项 */
@@ -45,11 +45,11 @@ export const useDownload = () => {
     const download = useSettingsStore().system.download;
     const level = opts.quality ?? download.quality;
     const tagOptions: DownloadTagOptions = {
-      embedCover: !isMobile && download.embedCover,
-      embedMeta: !isMobile && download.embedMeta,
-      embedLyric: !isMobile && download.embedLyric,
-      writeLrc: !isMobile && download.writeLrc,
-      saveTtml: !isMobile && download.saveTtml,
+      embedCover: (!isMobile || isIOS) && download.embedCover,
+      embedMeta: (!isMobile || isIOS) && download.embedMeta,
+      embedLyric: (!isMobile || isIOS) && download.embedLyric,
+      writeLrc: (!isMobile || isIOS) && download.writeLrc,
+      saveTtml: (!isMobile || isIOS) && download.saveTtml,
     };
     return {
       taskId: opts.taskId ?? crypto.randomUUID(),

@@ -5,6 +5,7 @@ import type { SortField } from "@/types/list";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
+import { isIOS } from "@/utils/config";
 import { useTrackMenu } from "@/composables/useTrackMenu";
 import { useMultiSelect } from "@/composables/useMultiSelect";
 import { useDownload } from "@/composables/useDownload";
@@ -246,6 +247,13 @@ const tagEditorTrack = shallowRef<Track | null>(null);
 /** 下载 */
 const { enqueue: enqueueDownload } = useDownload();
 
+/** 触摸按钮与长按菜单共用入口，CUE 分轨不能覆盖整张专辑的标签。 */
+const editTrack = (track: Track): void => {
+  if (!track.path || track.cuePath || track.source !== "local") return;
+  tagEditorTrack.value = track;
+  tagEditorOpen.value = true;
+};
+
 /** 右键菜单 */
 const contextTrack = shallowRef<Track | undefined>();
 const { items: contextMenuItems, handleSelect: onContextMenu } = useTrackMenu(contextTrack, {
@@ -256,10 +264,7 @@ const { items: contextMenuItems, handleSelect: onContextMenu } = useTrackMenu(co
   onRemove: (track) => batch.requestDelete([track], "remove"),
   onDeleteFile: (track) => batch.requestDelete([track], "file"),
   onRemoveFromCloud: (track) => batch.requestDelete([track], "cloud"),
-  onEditTags: (track) => {
-    tagEditorTrack.value = track;
-    tagEditorOpen.value = true;
-  },
+  onEditTags: editTrack,
   onDownload: (track, quality) => void enqueueDownload(track, { quality }),
 });
 
@@ -548,6 +553,7 @@ defineExpose({
                     ? undefined
                     : onTrackDblClick(item, index)
               "
+              @pointerdown="isIOS && (contextTrack = item)"
               @contextmenu="contextTrack = item"
             >
               <!-- 序号 / 多选 -->
@@ -691,6 +697,24 @@ defineExpose({
                   {{ item.album?.name || t("collection.unknownAlbum") }}
                 </span>
               </div>
+              <SButton
+                v-if="
+                  isIOS &&
+                  !batch.active.value &&
+                  item.source === 'local' &&
+                  item.path &&
+                  !item.cuePath
+                "
+                variant="ghost"
+                circle
+                class="shrink-0"
+                :size="36"
+                :aria-label="t('songList.context.editTags')"
+                @click.stop="editTrack(item)"
+                @dblclick.stop
+              >
+                <template #icon><IconLucideSquarePen /></template>
+              </SButton>
               <!-- 红心：批量模式下隐藏，其余始终显示 -->
               <div
                 v-if="!batch.active.value"

@@ -114,7 +114,7 @@ it("加载前安装原生事件，返回真实进度并同步歌词小窗", asyn
   expect((await player.load("https://example.com/song.mp3", { autoPlay: false })).success).toBe(
     true,
   );
-  expect(mocks.listener).toHaveBeenCalledTimes(9);
+  expect(mocks.listener).toHaveBeenCalledTimes(10);
   expect(mocks.invoke).toHaveBeenCalledWith("plugin:native-audio|load", {
     source: "https://example.com/song.mp3",
     autoPlay: false,
@@ -311,14 +311,15 @@ it("只有开启频谱且页面可见时转发真实频谱", async () => {
   expect(event).not.toHaveBeenCalled();
 });
 
-it("iOS 无缝接续只准备完整本地文件并按代次撤回", async () => {
+it("iOS 无缝接续拒绝网络地址和不完整区间并按代次撤回", async () => {
   const player = createNativePlayer({} as PlayerApi);
   const source = "file:///Library/cache/song.flac";
   mocks.invoke.mockResolvedValue({ ready: true });
   for (const [url, start, end] of [
     ["https://example.com/stream", 0, undefined],
     [source, 42, undefined],
-    [source, 0, 42000],
+    [source, 42000, 42000],
+    [source, -1, 42000],
   ] as const) {
     expect(
       await player.prepareNext("old", url, start, undefined, { mode: "gapless", endMs: end }),
@@ -340,7 +341,7 @@ it("iOS 无缝接续只准备完整本地文件并按代次撤回", async () => 
   });
 });
 
-it("当前曲为 CUE 区间时不会等待整张音轨的文件末尾", async () => {
+it("当前曲与下一曲可以位于同一文件的不同 CUE 区间", async () => {
   const player = createNativePlayer({} as PlayerApi);
   const meta = {
     source: "local" as const,
@@ -353,11 +354,84 @@ it("当前曲为 CUE 区间时不会等待整张音轨的文件末尾", async ()
     cueEndMs: 12000,
   };
   await player.load(meta.cueAudioPath, { meta });
-  mocks.invoke.mockClear();
-  const result = await player.prepareNext("slot", "/next.flac", 0, undefined, { mode: "gapless" });
-  expect(result).toEqual({ ready: false });
-  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(mocks.invoke).toHaveBeenCalledWith(
+    "plugin:native-audio|load",
+    expect.objectContaining({
+      cueStartMs: 0,
+      cueEndMs: 12000,
+      source: meta.cueAudioPath,
+    }),
+  );
+  mocks.invoke.mockResolvedValue({ ready: true });
+  const result = await player.prepareNext("slot", meta.cueAudioPath, 12000, undefined, {
+    mode: "gapless",
+    endMs: 42000,
+  });
+  expect(result).toEqual({ ready: true });
+  expect(mocks.invoke).toHaveBeenCalledWith("plugin:native-audio|gapless", {
+    action: "prepare",
+    source: meta.cueAudioPath,
+    id: "slot",
+    cueStartMs: 12000,
+    cueEndMs: 42000,
+  });
 });
+
+it.each(["crossfade", "automix"] as const)(
+  "iOS %s 会传递过渡偏好并从已混合的帧继续",
+  async (mode) => {
+    const player = createNativePlayer({} as PlayerApi);
+    const meta = {
+      source: "local" as const,
+      id: "track2",
+      title: "续播",
+      duration: 12000,
+      artists: [],
+    };
+    const listener = vi.fn();
+    player.onEvent(listener);
+    mocks.invoke.mockResolvedValue({
+      ready: true,
+      ...(mode === "automix" ? { autoMixStartMs: 7800 } : {}),
+    });
+    const result = await player.prepareNext(
+      "mix",
+      "/2.wav",
+      0,
+      "standard",
+      mode === "automix" ? { mode } : undefined,
+    );
+    expect(result.ready).toBe(true);
+    expect(mocks.invoke).toHaveBeenCalledWith("plugin:native-audio|gapless", {
+      action: "prepare",
+      source: "/2.wav",
+      id: "mix",
+      mode,
+      preference: "standard",
+    });
+    mocks.invoke.mockResolvedValue({ committed: true, status: { ...status, position: 4123 } });
+    const loaded = await player.transitionPrepared(
+      "mix",
+      "/2.wav",
+      5800,
+      "standard",
+      { meta },
+      mode,
+    );
+    expect(loaded.data?.playback?.position).toBe(4123);
+    expect(mocks.invoke).toHaveBeenCalledWith("plugin:native-audio|gapless", {
+      action: "transition",
+      source: "/2.wav",
+      id: "mix",
+      trackId: "local:track2",
+      mode,
+    });
+    for (const active of [true, false])
+      expect(listener).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "transition", data: { active, mode } }),
+      );
+  },
+);
 
 it("只在原生跨过曲尾后更新卡片和进度，不重启引擎或中断 Siri", async () => {
   const player = createNativePlayer({} as PlayerApi);
@@ -435,4 +509,46 @@ it("撤回预读不携带强制跳曲错误，手动停止后丢弃迟到的交�
   commit();
   expect(await pending).toEqual({ success: false });
   expect(mocks.track).not.toHaveBeenCalled();
+});
+
+it("iOS 当前输出和切换暂停走系统路由，设备变化不写入音量", async () => {
+  const player = createNativePlayer({} as PlayerApi);
+  const devices = [{ id: "air-1", name: "Living Room", isDefault: true }];
+  mocks.invoke.mockResolvedValue({ devices });
+  expect(await player.getOutputDevices()).toEqual({ success: true, data: devices });
+  expect((await player.getDefaultDeviceName()).data).toBe("Living Room");
+  expect((await player.getSelectedDeviceName()).data).toBeNull();
+  expect((await player.setOutputDevice("unavailable")).success).toBe(false);
+  expect((await player.setPauseOnDeviceSwitch(true)).success).toBe(true);
+  expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:native-audio|output_route", {
+    pauseOnSwitch: true,
+  });
+  const events = vi.fn();
+  const off = player.onEvent(events);
+  await vi.waitFor(() =>
+    expect(mocks.listener.mock.calls.some(([, event]) => event === "deviceChanged")).toBe(true),
+  );
+  const change = mocks.listener.mock.calls.find(([, event]) => event === "deviceChanged")![2];
+  change({ defaultDevice: "air-1" });
+  expect(events).toHaveBeenCalledWith({ type: "deviceChanged", data: { defaultDevice: "air-1" } });
+  expect(
+    mocks.invoke.mock.calls.some(([name]) => name === "plugin:native-audio|system_volume"),
+  ).toBe(false);
+  off();
+  change({ defaultDevice: null });
+  expect(events).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [1.5, 0],
+  [1, 2],
+])("倍速 %s 或升调 %s 时预读交叉过渡，避免提交会被拒绝的对拍计划", async (speed, pitch) => {
+  const player = createNativePlayer({} as PlayerApi);
+  await player.setSpeed(speed);
+  await player.setPitch(pitch);
+  await player.prepareNext("slot", "/song.wav", 0, "standard", { mode: "automix" });
+  expect(mocks.invoke).toHaveBeenLastCalledWith(
+    "plugin:native-audio|gapless",
+    expect.objectContaining({ mode: "crossfade" }),
+  );
 });

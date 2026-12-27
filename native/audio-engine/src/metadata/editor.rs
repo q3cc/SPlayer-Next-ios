@@ -148,7 +148,7 @@ fn apply_text(tag: &mut Tag, key: ItemKey, value: &Option<String>) {
 }
 
 /// 把写入请求应用到指定文件（直接修改该文件，调用方负责 temp + rename）
-fn apply_to_file(path: &Path, request: &TagWriteRequest) -> Result<()> {
+pub(crate) fn apply_to_file(path: &Path, request: &TagWriteRequest) -> Result<()> {
     let mut tagged = open_tagged(path)?;
     let tag_type = editing_tag_type(tagged.file_type());
     if tagged.tag(tag_type).is_none() {

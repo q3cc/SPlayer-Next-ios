@@ -233,6 +233,8 @@ export interface LibrarySettings {
   scanDirs: string[];
   /** 在曲库中隐藏的文件夹 */
   hiddenFolders: string[];
+  /** iOS 自动获取本地曲库歌手头像 */
+  artistAvatars: boolean;
   /** 本地曲库最短曲目时长，单位毫秒，0 表示不过滤 */
   minDurationMs: number;
   /** 本地音乐标签中的歌手分隔符 */

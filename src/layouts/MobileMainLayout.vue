@@ -9,6 +9,9 @@ import { useRouteScrollMemory } from "@/composables/useRouteScrollMemory";
 import { isIOS, isMobile } from "@/utils/config";
 import PlayerSurface from "@/components/player/PlayerSurface.vue";
 
+import { installCoverTransitions, coverTransitionActive } from "@/services/coverTransition";
+
+const router = useRouter();
 const route = useRoute();
 const status = useStatusStore();
 const settings = useSettingsStore();
@@ -27,7 +30,7 @@ const { appearance } = settings;
 /** 路由切换动效 */
 const routeTransitionName = computed(() => {
   const transition = appearance.routeTransition;
-  return transition === "none" ? "" : `route-${transition}`;
+  return settings.reducedMotion || transition === "none" ? "" : `route-${transition}`;
 });
 
 const routeKey = computed(() => getViewCacheKey(route));
@@ -50,6 +53,16 @@ const handleAfterEnter = (): void => {
   if (!mainContainerRef.value) return;
   mainContainerRef.value.scrollTop = getSavedScrollTop(route.fullPath);
 };
+
+/** 使用同一个路由容器做封面过渡，关闭动画或切换布局时移除钩子。 */
+watch(
+  () => isIOS && appearance.seamlessTransition && !settings.reducedMotion,
+  (enabled, _, cleanup) => {
+    if (enabled)
+      cleanup(installCoverTransitions(router, () => mainContainerRef.value, handleAfterEnter));
+  },
+  { immediate: true },
+);
 
 /** 侧边栏样式 */
 const sidebarClass = computed(() => {
@@ -138,7 +151,12 @@ const playerBarInnerClass = computed(() => {
       <!-- 主内容区 -->
       <main ref="mainContainerRef" class="flex-1 overflow-y-auto overflow-x-hidden">
         <RouterView v-slot="{ Component }">
-          <Transition :name="routeTransitionName" mode="out-in" @after-enter="handleAfterEnter">
+          <Transition
+            :name="routeTransitionName"
+            :css="!settings.reducedMotion && !coverTransitionActive"
+            :mode="coverTransitionActive ? undefined : 'out-in'"
+            @after-enter="handleAfterEnter"
+          >
             <KeepAlive :max="10" :include="cachedViews">
               <component :is="Component" :key="routeKey" />
             </KeepAlive>

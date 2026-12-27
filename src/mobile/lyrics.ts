@@ -173,6 +173,13 @@ export const mobileLyrics: LyricsApi = {
     ok: true,
     data: await (await import("@main/apis/common/lyric/ttml")).searchTTML(track),
   }),
-  matchLocalLyric: async () => ({ ok: true, data: null }),
-  pickLyricRepoDir: async () => null,
+  matchLocalLyric: async (track, order) => {
+    try {
+      const { matchMobileLyrics } = await import("./localLyrics");
+      return { ok: true, data: await matchMobileLyrics(track, order) };
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
+  },
+  pickLyricRepoDir: async () => (await import("./directories")).chooseLyricFolder(),
 };

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isIOS } from "@/utils/config";
 import type { StyleValue } from "vue";
 import { useSettingsStore } from "@/stores/settings";
 import { useSystemFonts } from "@/composables/useSystemFonts";
@@ -75,7 +76,9 @@ const TARGET_DEFS: Array<{ key: FontDraftKey; group: FontGroup }> = [
   { key: "taskbarLyric", group: "externalLyric" },
 ];
 
-const GROUP_ORDER: FontGroup[] = ["general", "appLyric", "externalLyric"];
+const GROUP_ORDER: FontGroup[] = isIOS
+  ? ["general", "appLyric"]
+  : ["general", "appLyric", "externalLyric"];
 
 /** 分组目标 */
 const groupedTargets = computed<Array<{ group: FontGroup; items: FontTarget[] }>>(() => {
@@ -181,6 +184,10 @@ const handleSave = async (): Promise<void> => {
   settings.lyric.fontFamilyJapanese = draft.lyricJapanese;
   settings.lyric.fontFamilyKorean = draft.lyricKorean;
   settings.lyric.fontFamilyLatin = draft.lyricLatin;
+  if (isIOS) {
+    open.value = false;
+    return;
+  }
   const saved = await Promise.all([
     settings.setSystem("desktopLyric.fontFamily", draft.desktopLyric),
     settings.setSystem("dynamicIsland.fontFamily", draft.dynamicIsland),
@@ -197,19 +204,21 @@ const handleSave = async (): Promise<void> => {
   <SDialog
     v-model:open="open"
     :title="t('settings.fontConfig.title')"
-    :description="t('settings.fontConfig.description')"
+    :description="
+      t(isIOS ? 'settings.fontConfig.iosDescription' : 'settings.fontConfig.description')
+    "
     width="620px"
   >
     <div class="flex flex-col gap-3">
       <!-- 设置方式 -->
-      <SCard variant="settings" class="flex items-center gap-3">
+      <SCard variant="settings" class="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div class="min-w-0 flex-1">
           <div class="text-base">{{ t("settings.fontConfig.modeLabel") }}</div>
           <div class="text-sm text-on-surface-variant/70 mt-0.5">
             {{ t("settings.fontConfig.modeHint") }}
           </div>
         </div>
-        <div class="shrink-0 w-60">
+        <div class="w-full shrink-0 sm:w-60">
           <SSelect :model-value="mode" :options="modeOptions" @update:model-value="updateMode" />
         </div>
       </SCard>

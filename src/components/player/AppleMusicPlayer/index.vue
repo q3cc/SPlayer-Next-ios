@@ -27,7 +27,8 @@ const settings = useSettingsStore();
 const status = useStatusStore();
 const media = useMediaStore();
 const wide = useMediaQuery("(min-width: 900px)");
-const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+const systemMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+const reducedMotion = computed(() => systemMotion.value || Boolean(settings.reducedMotion));
 const visibility = useDocumentVisibility();
 const panel = ref<"cover" | "lyrics" | "queue">(wide.value ? "lyrics" : "cover");
 const controlsVisible = ref(false);
@@ -300,6 +301,13 @@ const togglePanel = (value: "lyrics" | "queue"): void => {
             <AMLLLyrics
               v-else-if="showLyrics"
               ref="lyrics"
+              :style="{
+                fontFamily: settings.lyric.fontFamily || undefined,
+                '--lyric-font-zh': settings.lyric.fontFamilyChinese || undefined,
+                '--lyric-font-ja': settings.lyric.fontFamilyJapanese || undefined,
+                '--lyric-font-ko': settings.lyric.fontFamilyKorean || undefined,
+                '--lyric-font-latin': settings.lyric.fontFamilyLatin || undefined,
+              }"
               :lyric-lines="media.parsedLyric"
               :initial-time="initialTime"
               :playing="status.isPlaying"

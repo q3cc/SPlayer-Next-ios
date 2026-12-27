@@ -6,7 +6,12 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { defaultHotkeyConfig } from "@shared/defaults/hotkeys";
 import { mobileLastfm, lastfmPlayerEvent, lastfmTrackLoaded } from "./lastfm";
 import { mobileRecognition } from "./recognition";
-import { mobileMcp, mobileExternalApi, restartControlServices } from "./controlServices";
+import {
+  mobileMcp,
+  mobileExternalApi,
+  restartControlServices,
+  publishControlEvent,
+} from "./controlServices";
 import { mobileAiModel } from "./aiModels";
 import { mobileOpencc } from "./opencc";
 import { mobileCloud } from "./cloud";
@@ -16,6 +21,7 @@ import type { NowPlayingSnapshot, NowPlayingUpdatePayload } from "@shared/types/
 import type { PlayerApi, PlayerEvent, Track } from "@shared/types/player";
 import type { StreamingApi } from "@shared/types/streaming";
 import { store } from "./shims/store";
+import { lyricOffsetKey, readLyricOffset, saveLyricOffset } from "./lyricOffset";
 import { setDiagnosticsEnabled } from "./diagnostics";
 import { testNetworkProxy } from "./shims/proxy";
 import { mobileLibrary } from "./library";
@@ -88,14 +94,25 @@ const emitPluginLine = (value: NowPlayingSnapshot): void => {
   emitPluginPlayback("lineChange", { index: next, position: value.position });
 };
 
+/** 首次创建原生播放器时恢复暂停和继续的淡入淡出时长。 */
 const loadPlayer = async (): Promise<PlayerApi> => {
-  playerPromise ??= import("./player").then(({ mobilePlayer }) => mobilePlayer);
+  playerPromise ??= import("./player").then(async ({ mobilePlayer }) => {
+    if (!isAndroid) {
+      const result = await mobilePlayer.setFadeDuration(
+        store.get("player.fadeEnabled") ? store.get("player.fadeDuration") : 0,
+      );
+      if (!result.success) console.warn("[player] 恢复淡入淡出失败", result.error);
+    }
+    return mobilePlayer;
+  });
   const player = await playerPromise;
   if (!playerEventsInstalled) {
     playerEventsInstalled = true;
     player.onEvent((event) => {
       playerEventListeners.forEach((listener) => listener(event));
       lastfmPlayerEvent(event);
+      if (["position", "status", "transition", "ended", "fftData"].includes(event.type))
+        publishControlEvent(event.type, "data" in event ? event.data : undefined);
       if (event.type === "status") {
         emitPluginState(event.data.state, event.data.position);
       } else if (event.type === "ended") {
@@ -174,6 +191,8 @@ const mobilePlayer = new Proxy(
       }
       if (property === "syncPlayMode" || property === "syncLikeState") {
         return (...args: unknown[]) => {
+          if (property === "syncLikeState")
+            publishControlEvent("likeStateChanged", { liked: args[0] });
           void loadPlayer().then((player) =>
             Reflect.apply(
               player[property as keyof PlayerApi] as (...values: unknown[]) => unknown,
@@ -285,10 +304,22 @@ const initializeDeepLinks = (): void => {
 };
 
 let nowPlaying: NowPlayingUpdatePayload = { track: null, lyric: [], source: null };
-const lyricOffsets = new Map<string, number>();
+let offsetKey = "";
+let lyricOffsetMs = 0;
 const offsetListeners = new Set<(value: { trackId: string | null; offsetMs: number }) => void>();
 const trackListeners = new Set<(value: { track: Track | null }) => void>();
 const lyricListeners = new Set<(value: NowPlayingSnapshot) => void>();
+
+/** 曲目、歌词来源或设置变化时，统一通知播放页、系统媒体卡片和已授权的远程客户端。 */
+const syncLyricOffset = (): void => {
+  const trackId = nowPlaying.track?.id ?? null;
+  offsetKey = lyricOffsetKey(trackId ?? "", nowPlaying.source);
+  lyricOffsetMs = readLyricOffset(offsetKey);
+  if (trackId) mobileMediaSession.setOffset(trackId, lyricOffsetMs);
+  const change = { trackId, offsetMs: lyricOffsetMs };
+  publishControlEvent("lyricOffset", change);
+  offsetListeners.forEach((listener) => listener(change));
+};
 
 const snapshot = async (): Promise<NowPlayingSnapshot> => {
   const result = await mobilePlayer.getStatus();
@@ -306,7 +337,7 @@ const snapshot = async (): Promise<NowPlayingSnapshot> => {
     playing: status.state === "playing",
     state: status.state,
     speed: status.speed,
-    lyricOffsetMs: nowPlaying.track ? (lyricOffsets.get(nowPlaying.track.id) ?? 0) : 0,
+    lyricOffsetMs,
     sendTimestamp: Date.now(),
   };
 };
@@ -326,7 +357,16 @@ const api = {
         const result = await mobilePlayer.setNormalizationEnabled(value === true);
         if (!result.success) throw new Error(result.error);
       }
+      if (!isAndroid && (key === "player.fadeEnabled" || key === "player.fadeDuration")) {
+        const enabled =
+          key === "player.fadeEnabled" ? value === true : store.get("player.fadeEnabled");
+        const duration =
+          key === "player.fadeDuration" ? Number(value) : store.get("player.fadeDuration");
+        const result = await mobilePlayer.setFadeDuration(enabled ? duration : 0);
+        if (!result.success) throw new Error(result.error);
+      }
       store.set(key, value);
+      if (key === "player.lyricOffsets") syncLyricOffset();
       if (key === "system.vocalSeparationEnabled" || key === "system.keepVocalBalanceOnTrackChange")
         await syncVocalSettings();
       if (
@@ -351,8 +391,10 @@ const api = {
       await restartControlServices();
       await mobileDownload.cancelAll();
       await syncMobileAudioSettings();
+      syncLyricOffset();
       mobileMediaSession.refresh();
       await mobileLyricPip.update();
+      return structuredClone(store.store);
     },
     replaceAll: async (value: unknown) => {
       store.replaceAll(value);
@@ -360,8 +402,10 @@ const api = {
       if (!store.get("download.enabled")) await mobileDownload.cancelAll();
       await syncMobileAudioSettings();
       await setDiagnosticsEnabled(store.get("system.diagnosticLogging") === true);
+      syncLyricOffset();
       mobileMediaSession.refresh();
       await mobileLyricPip.update();
+      return structuredClone(store.store);
     },
     exportToFile: async (value: unknown) => {
       const path = await save({ defaultPath: "splayer-settings.json" });
@@ -411,7 +455,12 @@ const api = {
     focusMainWindow: async () => undefined,
     openSettings: async () => undefined,
     onOpenSettings: unsubscribe,
-    listFonts: async () => ["system-ui"],
+    listFonts: async () =>
+      isAndroid
+        ? ["system-ui"]
+        : invoke<{ families: string[] }>("plugin:native-audio|list_fonts")
+            .then(({ families }) => ["system-ui", ...families])
+            .catch(() => ["system-ui"]),
     fetchRemoteBytes: async (url: string) => {
       try {
         const response = await tauriFetch(url);
@@ -512,13 +561,26 @@ const api = {
     update: (value: NowPlayingUpdatePayload) => {
       const changed = value.track?.id !== nowPlaying.track?.id;
       nowPlaying = value;
+      if (changed || offsetKey !== lyricOffsetKey(value.track?.id ?? "", value.source))
+        syncLyricOffset();
+      if (changed) {
+        const track = value.track;
+        publishControlEvent("track", {
+          track: track && {
+            id: track.id,
+            title: track.title,
+            artists: track.artists.map(({ name }) => ({ name })),
+            album: track.album && { name: track.album.name },
+            duration: track.duration,
+            source: track.source,
+          },
+        });
+      }
+      publishControlEvent("lyric", { source: value.source?.source, lyric: value.lyric });
       void mobileLyricPip
         .update()
         .catch((error) => console.warn("[lyric-pip] 歌词同步失败", error));
-      mobileMediaSession.setLyrics(
-        value,
-        value.track ? (lyricOffsets.get(value.track.id) ?? 0) : 0,
-      );
+      mobileMediaSession.setLyrics(value, lyricOffsetMs);
       if (changed) trackListeners.forEach((listener) => listener({ track: value.track }));
       if (changed) emitPluginPlayback("trackChange", { track: value.track });
       emitPluginPlayback("lyricChange", { lines: value.lyric });
@@ -530,12 +592,13 @@ const api = {
     },
     requestSnapshot: snapshot,
     setLyricOffset: (id: string, offset: number) => {
-      lyricOffsets.set(id, offset);
+      if (!id) return;
+      saveLyricOffset(lyricOffsetKey(id, nowPlaying.source), offset);
+      if (nowPlaying.track?.id !== id) return;
+      syncLyricOffset();
       void mobileLyricPip
         .update()
         .catch((error) => console.warn("[lyric-pip] 偏移同步失败", error));
-      mobileMediaSession.setOffset(id, offset);
-      offsetListeners.forEach((listener) => listener({ trackId: id, offsetMs: offset }));
       void snapshot().then(emitPluginLine);
     },
     onTrackChange: (callback: (value: { track: Track | null }) => void) => {

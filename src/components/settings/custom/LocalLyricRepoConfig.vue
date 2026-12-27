@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { toast } from "@/composables/useToast";
+
 defineOptions({ inheritAttrs: false });
 
 const dirs = defineModel<string[]>({ required: true });
@@ -14,12 +16,16 @@ const open = ref(false);
  */
 const folderName = (dir: string): string => {
   const parts = dir.replace(/\\/g, "/").split("/").filter(Boolean);
-  return parts[parts.length - 1] || dir;
+  const name = parts[parts.length - 1] || dir;
+  return dir.startsWith("file:") ? decodeURIComponent(name) : name;
 };
 
 /** 添加所选歌词目录，并保留用户指定的顺序 */
 const choose = async () => {
-  const dir = await window.api.lyrics.pickLyricRepoDir();
+  const dir = await window.api.lyrics.pickLyricRepoDir().catch(() => {
+    toast.error(t("settings.storageAccessError"));
+    return null;
+  });
   if (!dir || dirs.value.includes(dir)) return;
   dirs.value = [...dirs.value, dir];
 };

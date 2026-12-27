@@ -1,5 +1,5 @@
 import type { SettingCategory, SettingSection } from "@/types/settings-schema";
-import { isMobile } from "@/utils/config";
+import { isMobile, isIOS } from "@/utils/config";
 import DownloadDirConfig from "@/components/settings/custom/DownloadDirConfig.vue";
 import IconLucideDownload from "~icons/lucide/download";
 
@@ -89,7 +89,7 @@ const downloadCategory: SettingCategory = {
         },
       ],
     },
-    ...(isMobile
+    ...(isMobile && !isIOS
       ? []
       : ([
           {

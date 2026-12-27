@@ -18,9 +18,16 @@ const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const { t } = useI18n();
 
 /** 文件名 */
-const fileName = computed(
-  () => (props.track?.cueAudioPath ?? props.track?.path)?.split(/[/\\]/).pop() ?? "",
-);
+const fileName = computed(() => {
+  const path = props.track?.cueAudioPath ?? props.track?.path ?? "";
+  const name = path.split(/[/\\]/).pop() ?? "";
+  if (!path.startsWith("file:")) return name;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+});
 
 /** 格式 · 大小 摘要行 */
 const fileMeta = computed(() => {
@@ -226,7 +233,7 @@ const handleSave = async (): Promise<void> => {
   <SDialog
     :open="open"
     :title="t('tagEditor.title')"
-    width="560px"
+    width="min(560px, calc(100vw - 24px))"
     @update:open="emit('update:open', $event)"
   >
     <div class="flex flex-col gap-4">
@@ -251,8 +258,10 @@ const handleSave = async (): Promise<void> => {
       </div>
       <!-- 在线匹配 -->
       <SCard size="small" variant="primary">
-        <div class="flex items-center gap-2">
-          <span class="flex-1 text-sm text-on-surface">{{ t("tagEditor.matchHint") }}</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="max-sm:basis-full sm:flex-1 text-sm text-on-surface">
+            {{ t("tagEditor.matchHint") }}
+          </span>
           <div class="w-24 shrink-0">
             <SSelect v-model="matchPlatform" :options="platformOptions" />
           </div>
@@ -329,7 +338,7 @@ const handleSave = async (): Promise<void> => {
           <span class="text-xs text-on-surface-variant">{{ t("tagEditor.fields.year") }}</span>
           <SNumberInput v-model="form.year" :min="0" :max="9999" />
         </label>
-        <div class="grid grid-cols-2 gap-3">
+        <div class="grid grid-cols-2 gap-3 max-sm:col-span-2">
           <label class="flex flex-col gap-1">
             <span class="text-xs text-on-surface-variant">
               {{ t("tagEditor.fields.trackNumber") }}

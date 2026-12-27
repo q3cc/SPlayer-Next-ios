@@ -1,4 +1,4 @@
-import { isMobile } from "@/utils/config";
+import { isMobile, isIOS } from "@/utils/config";
 import type { SettingCategory } from "@/types/settings-schema";
 import { useSettingsStore } from "@/stores/settings";
 import { useThemeStore } from "@/stores/theme";
@@ -120,6 +120,7 @@ const appearanceCategory: SettingCategory = {
       items: [
         {
           key: "fontConfig",
+          descriptionKey: isIOS ? "settings.fontConfig.iosDescription" : undefined,
           type: "custom",
           component: FontConfig,
         },
@@ -507,11 +508,14 @@ const appearanceCategory: SettingCategory = {
 
 // 移动端保留触控主题与 iPad 分屏布局，播放器背景由移动渲染器管理
 if (isMobile) {
+  const background = appearanceCategory.sections?.find(
+    (section) => section.id === "playerBackground",
+  )?.items[0];
+  const hidden = isIOS
+    ? ["layout", "fullPlayer", "playerBackground"]
+    : ["font", "layout", "softwareAnimations", "fullPlayer", "playerBackground"];
   appearanceCategory.sections = appearanceCategory.sections?.filter(
-    (section) =>
-      !["font", "layout", "softwareAnimations", "fullPlayer", "playerBackground"].includes(
-        section.id,
-      ),
+    (section) => !hidden.includes(section.id),
   );
   appearanceCategory.sections?.push({
     id: "nowPlaying",
@@ -526,69 +530,71 @@ if (isMobile) {
         ],
         defaultValue: "original",
       },
-      {
-        key: "playerBgType",
-        type: "select",
-        binding: { store: "settings", path: "player.playerBgType" },
-        options: [
-          { value: "blur", labelKey: "settings.playerBgType.blur" },
-          { value: "solid", labelKey: "settings.playerBgType.solid" },
-          { value: "animation", labelKey: "settings.playerBgType.animation" },
-        ],
-        defaultValue: "blur",
-        confirm: {
-          when: (next) => next === "animation",
-          titleKey: "settings.confirm.highResourceTitle",
-          contentKey: "settings.confirm.highResourceContent",
-          type: "warning",
-        },
-        childrenCondition: () => useSettingsStore().player.playerBgType === "animation",
-        hideChildren: true,
-        children: [
-          {
-            key: "playerBgFlowSpeed",
-            type: "slider",
-            binding: { store: "settings", path: "player.playerBgFlowSpeed" },
-            min: 0.1,
-            max: 10,
-            step: 0.1,
-            defaultValue: 4,
-            marks: { 0.1: "0.1", 4: "4", 10: "10" },
+      isIOS && background
+        ? background
+        : {
+            key: "playerBgType",
+            type: "select",
+            binding: { store: "settings", path: "player.playerBgType" },
+            options: [
+              { value: "blur", labelKey: "settings.playerBgType.blur" },
+              { value: "solid", labelKey: "settings.playerBgType.solid" },
+              { value: "animation", labelKey: "settings.playerBgType.animation" },
+            ],
+            defaultValue: "blur",
+            confirm: {
+              when: (next) => next === "animation",
+              titleKey: "settings.confirm.highResourceTitle",
+              contentKey: "settings.confirm.highResourceContent",
+              type: "warning",
+            },
+            childrenCondition: () => useSettingsStore().player.playerBgType === "animation",
+            hideChildren: true,
+            children: [
+              {
+                key: "playerBgFlowSpeed",
+                type: "slider",
+                binding: { store: "settings", path: "player.playerBgFlowSpeed" },
+                min: 0.1,
+                max: 10,
+                step: 0.1,
+                defaultValue: 4,
+                marks: { 0.1: "0.1", 4: "4", 10: "10" },
+              },
+              {
+                key: "playerBgRenderScale",
+                type: "slider",
+                binding: { store: "settings", path: "player.playerBgRenderScale" },
+                min: 0.5,
+                max: 2,
+                step: 0.1,
+                defaultValue: 0.5,
+                marks: { 0.5: "0.5", 1: "1", 2: "2" },
+              },
+              {
+                key: "playerBgFps",
+                type: "slider",
+                binding: { store: "settings", path: "player.playerBgFps" },
+                min: 24,
+                max: 120,
+                step: 2,
+                defaultValue: 30,
+                marks: { 24: "24", 60: "60", 120: "120" },
+              },
+              {
+                key: "playerBgFreezeOnPause",
+                type: "switch",
+                binding: { store: "settings", path: "player.playerBgFreezeOnPause" },
+                defaultValue: false,
+              },
+              {
+                key: "playerBgBeat",
+                type: "switch",
+                binding: { store: "settings", path: "player.playerBgBeat" },
+                defaultValue: false,
+              },
+            ],
           },
-          {
-            key: "playerBgRenderScale",
-            type: "slider",
-            binding: { store: "settings", path: "player.playerBgRenderScale" },
-            min: 0.5,
-            max: 2,
-            step: 0.1,
-            defaultValue: 0.5,
-            marks: { 0.5: "0.5", 1: "1", 2: "2" },
-          },
-          {
-            key: "playerBgFps",
-            type: "slider",
-            binding: { store: "settings", path: "player.playerBgFps" },
-            min: 24,
-            max: 120,
-            step: 2,
-            defaultValue: 30,
-            marks: { 24: "24", 60: "60", 120: "120" },
-          },
-          {
-            key: "playerBgFreezeOnPause",
-            type: "switch",
-            binding: { store: "settings", path: "player.playerBgFreezeOnPause" },
-            defaultValue: false,
-          },
-          {
-            key: "playerBgBeat",
-            type: "switch",
-            binding: { store: "settings", path: "player.playerBgBeat" },
-            defaultValue: false,
-          },
-        ],
-      },
       {
         key: "coverLayout",
         visible: () => useSettingsStore().player.theme !== "apple-music",
@@ -634,10 +640,11 @@ if (isMobile) {
       },
       {
         key: "autoImmersive",
+        descriptionKey: isIOS ? "settings.autoImmersive.iosDescription" : undefined,
         visible: () => useSettingsStore().player.theme !== "apple-music",
         type: "switch",
         binding: { store: "settings", path: "player.autoImmersive" },
-        defaultValue: false,
+        defaultValue: isIOS,
       },
     ],
   });

@@ -14,7 +14,7 @@ import IconLucideMusic from "~icons/lucide/music";
 import IconLucideClapperboard from "~icons/lucide/clapperboard";
 import IconLucideDatabase from "~icons/lucide/database";
 import { useCacheStats } from "@/composables/useCacheStats";
-import { isMobile } from "@/utils/config";
+import { isMobile, isIOS } from "@/utils/config";
 
 defineOptions({ inheritAttrs: false });
 
@@ -38,25 +38,29 @@ onMounted(load);
 const handlePickDir = async (): Promise<void> => {
   const confirmed = await dialog.confirm({
     title: t("settings.cacheDir.switchConfirmTitle"),
-    content: t("settings.cacheDir.switchConfirmDesc"),
+    content: t(isIOS ? "settings.mobileStorageHint" : "settings.cacheDir.switchConfirmDesc"),
     type: "warning",
     confirmText: t("settings.cacheDir.switchConfirmOk"),
   });
   if (!confirmed) return;
-  const result = await window.api.cache.pickDir();
+  const result = await window.api.cache.pickDir().catch(() => {
+    toast.error(t("settings.storageAccessError"));
+    return null;
+  });
+  if (!result) return;
   if (!result.ok) {
     if (result.reason === "notEmpty") toast.error(t("settings.cacheDir.notEmpty"));
     return;
   }
   setCacheDir(result.dir);
   await refresh();
-  toast.success(t("settings.cacheDir.changedHint"));
+  toast.success(t(isIOS ? "settings.mobileStorageHint" : "settings.cacheDir.changedHint"));
 };
 
 const handleResetDir = async (): Promise<void> => {
   const confirmed = await dialog.confirm({
     title: t("settings.cacheDir.resetConfirmTitle"),
-    content: t("settings.cacheDir.resetConfirmDesc"),
+    content: t(isIOS ? "settings.mobileStorageHint" : "settings.cacheDir.resetConfirmDesc"),
     type: "warning",
   });
   if (!confirmed) return;
@@ -107,7 +111,7 @@ const requestClearAll = async (): Promise<void> => {
   <div class="flex flex-col gap-3">
     <!-- 缓存目录 -->
     <div
-      v-if="!isMobile"
+      v-if="!isMobile || isIOS"
       class="rounded-xl bg-surface-panel border border-solid border-outline-variant/15 px-4 py-3.5 flex items-center justify-between gap-4"
     >
       <div class="min-w-0 flex-1">
@@ -117,7 +121,13 @@ const requestClearAll = async (): Promise<void> => {
         </div>
       </div>
       <div class="shrink-0 flex items-center gap-2">
-        <SButton variant="ghost" circle :title="t('settings.cacheDir.open')" @click="handleOpenDir">
+        <SButton
+          v-if="!isMobile"
+          variant="ghost"
+          circle
+          :title="t('settings.cacheDir.open')"
+          @click="handleOpenDir"
+        >
           <template #icon><IconLucideFolderOpen /></template>
         </SButton>
         <SButton
@@ -136,7 +146,7 @@ const requestClearAll = async (): Promise<void> => {
 
     <!-- 占用情况 -->
     <div
-      v-if="!isMobile"
+      v-if="!isMobile || isIOS"
       class="rounded-xl bg-surface-panel border border-solid border-outline-variant/15 overflow-hidden"
     >
       <div class="px-4 py-2.5 flex items-center gap-3 text-sm">

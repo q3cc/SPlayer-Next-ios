@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { toast } from "@/composables/useToast";
 import IconLucideFolderOpen from "~icons/lucide/folder-open";
 import IconLucideRotateCcw from "~icons/lucide/rotate-ccw";
 
@@ -11,12 +12,16 @@ const { t } = useI18n();
 const dir = ref("");
 
 const load = async (): Promise<void> => {
-  dir.value = await window.api.download.getDir();
+  dir.value = await window.api.download.getDir().catch(() => t("settings.storageAccessError"));
 };
 
 const change = async (): Promise<void> => {
-  const result = await window.api.download.pickDir();
-  if (result.ok) dir.value = result.dir;
+  try {
+    const result = await window.api.download.pickDir();
+    if (result.ok) dir.value = result.dir;
+  } catch {
+    toast.error(t("settings.storageAccessError"));
+  }
 };
 
 const reset = async (): Promise<void> => {
@@ -37,17 +42,17 @@ onMounted(load);
     <div class="min-w-0 flex-1">
       <div class="text-base">{{ t("settings.downloadDir.label") }}</div>
       <div class="mt-0.5 truncate font-mono text-sm text-on-surface-variant/70" :title="dir">
-        {{
-          isIOS
-            ? t("settings.downloadDir.mobile")
-            : isAndroid
-              ? t("settings.downloadDir.android")
-              : dir || "—"
-        }}
+        {{ isAndroid ? t("settings.downloadDir.android") : dir || "—" }}
       </div>
     </div>
-    <div v-if="!isMobile" class="shrink-0 flex items-center gap-2">
-      <SButton variant="ghost" circle :title="t('settings.cacheDir.open')" @click="openDir">
+    <div v-if="!isMobile || isIOS" class="shrink-0 flex items-center gap-2">
+      <SButton
+        v-if="!isMobile"
+        variant="ghost"
+        circle
+        :title="t('settings.cacheDir.open')"
+        @click="openDir"
+      >
         <template #icon><IconLucideFolderOpen /></template>
       </SButton>
       <SButton variant="ghost" circle :title="t('common.reset')" @click="reset">

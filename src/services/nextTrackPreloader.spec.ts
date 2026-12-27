@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   },
   candidate: { track: { id: "next", source: "netease" } },
   resolve: vi.fn(),
+  lookup: vi.fn(),
   prepare: vi.fn(),
   cancel: vi.fn(),
   lyric: vi.fn(),
@@ -63,6 +64,7 @@ describe("下一曲真实预载", () => {
     vi.resetModules();
     vi.clearAllMocks();
     mocks.resolve.mockReset();
+    mocks.lookup.mockReset();
     mocks.status = reactive({ ...mocks.status, state: "playing", trackLoading: false });
     mocks.status.abLoop = { enable: false };
     mocks.status.repeatMode = "list";
@@ -78,6 +80,7 @@ describe("下一曲真实预载", () => {
     mocks.componentSubscribe.mockReturnValue(mocks.componentUnsubscribe);
     Object.assign(window, {
       api: {
+        download: { lookup: mocks.lookup },
         player: { prepareNext: mocks.prepare, cancelPrepared: mocks.cancel },
         automix: {
           onStatus: mocks.componentSubscribe,
@@ -90,6 +93,28 @@ describe("下一曲真实预载", () => {
   afterEach(async () => {
     const preloader = await import("./nextTrackPreloader");
     preloader.disposeNextTrackPreload();
+  });
+
+  it("iOS 关闭临时缓存时仍可预读下载曲，未下载时不查询在线音源", async () => {
+    Object.assign(window.api, { system: { platform: "ios" } });
+    mocks.settings.system.cache.songCache.enabled = false;
+    mocks.lookup.mockResolvedValueOnce("file:///Downloads/next.wav").mockResolvedValueOnce(null);
+    const preloader = await import("./nextTrackPreloader");
+    preloader.scheduleNextTrackPreload();
+    await flushPromises();
+    expect(mocks.prepare).toHaveBeenCalledWith(
+      expect.any(String),
+      "file:///Downloads/next.wav",
+      undefined,
+      "standard",
+      undefined,
+    );
+    mocks.candidate.track = { id: "online", source: "netease" };
+    preloader.scheduleNextTrackPreload();
+    await flushPromises();
+    expect(mocks.lookup).toHaveBeenCalledTimes(2);
+    expect(mocks.prepare).toHaveBeenCalledOnce();
+    expect(mocks.resolve).not.toHaveBeenCalled();
   });
 
   it("已下载歌曲直接准备原生预载槽位", async () => {

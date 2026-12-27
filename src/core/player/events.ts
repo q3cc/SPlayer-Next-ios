@@ -1,3 +1,4 @@
+import { isIOS } from "@/utils/config";
 import { queueEntries } from "@/stores/queue";
 import type { PlayerEvent } from "@shared/types/player";
 import i18n from "@/i18n";
@@ -162,7 +163,7 @@ export const handleEvent = async (event: PlayerEvent): Promise<void> => {
         console.warn("[player] 播放过渡失败", error);
       });
       const track = useMediaStore().track;
-      if (track?.cueEndMs != null && status.isPlaying && status.duration > 0) {
+      if (!isIOS && track?.cueEndMs != null && status.isPlaying && status.duration > 0) {
         if (adjusted >= status.duration - 250 && !isSmartTransitionActive())
           await finishCurrentTrack();
       }

@@ -1071,6 +1071,7 @@
       "description": "Automatically balance volume levels between tracks"
     },
     "transitionMode": {
+      "iosDescription": "Preloaded tracks can play gaplessly with no overlap. Crossfade overlaps songs. AutoMix analyzes rhythm and levels on device to align compatible beats. The next track must be cached or downloaded.",
       "label": "Transition mode",
       "description": "Adjust how songs sound when they change",
       "none": "No transition",
@@ -1141,13 +1142,14 @@
     },
     "gapless": {
       "label": "Gapless playback",
-      "description": "Preload the next local, downloaded, or cached track for continuous playback. Online preloading uses extra data."
+      "description": "Preload the next track for continuous playback. Crossfade or AutoMix takes priority when selected. Pause and resume fades work independently. Online preloading uses extra data."
     },
     "preloadNextTrack": {
       "label": "Preload next track",
       "description": "Cache and decode the next track in advance, which may increase network usage"
     },
     "outputDevice": {
+      "iosDescription": "Tap the icon to select a speaker, headphones or an AirPlay device in the system picker",
       "label": "Output Device",
       "description": "Select audio output device",
       "default": "System Default"
@@ -1168,6 +1170,7 @@
       }
     },
     "pauseOnDeviceSwitch": {
+      "iosDescription": "Pause when switching outputs. Disconnecting headphones always pauses playback to prevent unexpected speaker audio.",
       "label": "Pause on Device Switch",
       "description": "Pause playback when switching the output device, e.g. when a Bluetooth device disconnects"
     },
@@ -1462,7 +1465,12 @@
       "am": "AM Only",
       "amFirst": "Prefer AM"
     },
+    "localArtistAvatars": {
+      "label": "Find local artist photos",
+      "description": "Look up artist names on the current search platform, then try MusicBrainz and TheAudioDB for missing photos. Audio files stay on your device."
+    },
     "autoImmersive": {
+      "iosDescription": "Hide full-screen controls after 5 seconds of inactivity. Tap to show them.",
       "label": "Auto Immersive Mode",
       "description": "Hide top/bottom bars and the cursor when the mouse is idle or leaves the window"
     },
@@ -1957,6 +1965,7 @@
       "description": "Show the online audio quality tag in the player bar for quick switching"
     },
     "fontConfig": {
+      "iosDescription": "Choose installed fonts for the app and lyrics, including separate fonts by language.",
       "label": "Font Settings",
       "description": "Configure fonts for the app, lyrics, and external lyric windows",
       "title": "Font Settings",
@@ -2479,6 +2488,7 @@
       "lyricMatch": "Lyric Match Cache"
     },
     "enableSongCache": {
+      "iosDescription": "Cache online audio for preloading. Local files and downloads still support gapless playback and mixing with this off.",
       "label": "Song Cache",
       "description": "Cache online tracks locally to improve loading speed"
     },
@@ -2589,7 +2599,9 @@
         "label": "Analysis runtime"
       }
     },
-    "mobileControlHint": "Keep SPlayer in the foreground. LAN control uses HTTP: enable only on trusted networks and keep the access key private. REST control is supported; WebSocket push is not available.",
+    "storageAccessError": "Cannot access this folder. Select a writable directory.",
+    "mobileStorageHint": "New files will use an SPlayer subfolder. Existing files remain in their original location.",
+    "mobileControlHint": "Keep SPlayer in the foreground. HTTP and WebSocket connections require X-API-Key. Only enable LAN access on trusted networks and keep the key private.",
     "mobileControlCopy": "Copy external control connection settings",
     "mobileMcpHint": "Keep SPlayer in the foreground. To connect from a computer, enable LAN access and use the phone address shown here. HTTP is unencrypted: use trusted networks only and keep the key private.",
     "mcpAllowLan": {

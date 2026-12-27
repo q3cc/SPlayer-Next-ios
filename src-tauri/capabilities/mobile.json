@@ -18,6 +18,9 @@
     "fs:allow-appdata-write-recursive",
     "fs:allow-read-dir",
     "fs:allow-stat",
+    "fs:allow-fstat",
+    "fs:allow-read-file",
+    "fs:allow-write-file",
     {
       "identifier": "fs:scope",
       "allow": [

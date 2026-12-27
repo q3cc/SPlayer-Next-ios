@@ -122,7 +122,6 @@ const playerCategory: SettingCategory = {
               return;
             }
             const settings = useSettingsStore();
-            if (isIOS) settings.player.transitionMode = "none";
             await settings.setSystem("cache.songCache.enabled", true);
             await settings.setSystem("cache.songCache.cacheStreaming", true);
           },
@@ -135,6 +134,7 @@ const playerCategory: SettingCategory = {
       items: [
         {
           key: "transitionMode",
+          descriptionKey: isIOS ? "settings.transitionMode.iosDescription" : undefined,
           type: "select",
           binding: { store: "settings", path: "player.transitionMode" },
           options: [
@@ -168,7 +168,7 @@ const playerCategory: SettingCategory = {
               key: "automixComponents",
               type: "custom",
               component: AutoMixComponents,
-              visible: () => useSettingsStore().player.transitionMode === "automix",
+              visible: () => !isIOS && useSettingsStore().player.transitionMode === "automix",
             },
             {
               key: "automixCrossfadeFallback",
@@ -266,6 +266,7 @@ const playerCategory: SettingCategory = {
       items: [
         {
           key: "outputDevice",
+          descriptionKey: isIOS ? "settings.outputDevice.iosDescription" : undefined,
           type: "custom",
           component: DeviceSelector,
         },
@@ -300,6 +301,7 @@ const playerCategory: SettingCategory = {
         },
         {
           key: "pauseOnDeviceSwitch",
+          descriptionKey: isIOS ? "settings.pauseOnDeviceSwitch.iosDescription" : undefined,
           type: "switch",
           binding: { store: "settings", path: "player.pauseOnDeviceSwitch" },
           defaultValue: false,
@@ -311,13 +313,16 @@ const playerCategory: SettingCategory = {
   ],
 };
 
-// iOS 接入本地分离模型，无缝接续沿用预载开关，不开放桌面混音模式
+// iOS 由本机音频队列完成接续和混音，桌面组件下载器仅在桌面端显示
 if (isMobile) {
   playerCategory.sections = playerCategory.sections?.filter(
-    (section) =>
-      !["playbackTransition", "device"].includes(section.id) &&
-      (isIOS || section.id !== "vocalBalance"),
+    (section) => isIOS || !["device", "vocalBalance", "playbackTransition"].includes(section.id),
   );
+  const device = playerCategory.sections?.find((section) => section.id === "device");
+  if (device)
+    device.items = device.items.filter((item) =>
+      ["outputDevice", "pauseOnDeviceSwitch"].includes(item.key),
+    );
 }
 
 export default playerCategory;

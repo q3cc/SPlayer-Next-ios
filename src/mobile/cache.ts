@@ -2,7 +2,9 @@ import { clearLyricStorage } from "./shims/lyricStorage";
 import localforage from "localforage";
 import type { TrackSource } from "@shared/types/player";
 import { isTauri } from "@tauri-apps/api/core";
-import { appCacheDir, join } from "@tauri-apps/api/path";
+import { isAndroid } from "./platform";
+import { selectedFolder, storageRoot, currentRoot, pickStorage, resetStorage } from "./directories";
+import { join } from "@tauri-apps/api/path";
 import { exists, mkdir, remove, rename, writeFile } from "@tauri-apps/plugin-fs";
 import { fetchWithProxy } from "./shims/proxy";
 import { store } from "./shims/store";
@@ -13,7 +15,6 @@ const categories = [
   { id: "lyricMatch", prefix: "splayer.mobile.lyric-match." },
 ];
 const SONG_CACHE_NAME = "splayer-mobile-songs-v1";
-const NATIVE_SONG_CACHE_DIR = "splayer-song-cache";
 const AUDIO_EXTENSION = /^(aac|ape|flac|m4a|mp3|ogg|opus|wav)$/;
 const songMeta = localforage.createInstance({ name: "splayer", storeName: "song-cache" });
 interface SongMeta {
@@ -23,6 +24,7 @@ interface SongMeta {
   lastUsedAt: number;
   /** 仅存文件名，读取时兼容旧版的沙盒绝对路径 */
   filePath?: string;
+  folderId?: string;
 }
 
 const cacheRequest = (key: string): Request =>
@@ -71,8 +73,8 @@ const nativeAudioExtension = (url: string, mimeType: string | null, data?: Uint8
   return "mp3";
 };
 
-const nativeSongDirectory = async (): Promise<string> => {
-  const directory = await join(await appCacheDir(), NATIVE_SONG_CACHE_DIR);
+const nativeSongDirectory = async (folderId: string): Promise<string> => {
+  const directory = await storageRoot("cache", folderId);
   await mkdir(directory, { recursive: true });
   return directory;
 };
@@ -100,8 +102,8 @@ const nativeSongName = (key: string, value?: SongMeta | null): string | null => 
  * 从当前应用目录定位缓存，覆盖安装后 iOS 会重新分配沙盒路径
  * @param name - 已验证的缓存文件名
  */
-const nativeSongPath = async (name: string): Promise<string> =>
-  join(await appCacheDir(), NATIVE_SONG_CACHE_DIR, name);
+const nativeSongPath = async (name: string, folderId = ""): Promise<string> =>
+  join(await storageRoot("cache", folderId), name);
 
 /**
  * 清理当前目录中的旧缓存，保留刚写入的同名文件
@@ -115,7 +117,10 @@ const removeNativeSong = async (
   keep?: string,
 ): Promise<void> => {
   const name = nativeSongName(key, value);
-  if (name && name !== keep) await remove(await nativeSongPath(name)).catch(() => undefined);
+  if (name)
+    await nativeSongPath(name, value?.folderId)
+      .then((path) => (path === keep ? undefined : remove(path)))
+      .catch(() => undefined);
 };
 
 let pendingPreload: { id: string; key: string; controller: AbortController } | undefined;
@@ -137,8 +142,9 @@ const writeNativeSong = async (
   response: Response,
   value: SongMeta | null,
   signal?: AbortSignal,
-): Promise<{ path: string; name: string; size: number }> => {
-  const directory = await nativeSongDirectory();
+): Promise<{ path: string; name: string; size: number; folderId: string }> => {
+  const folderId = selectedFolder("cache");
+  const directory = await nativeSongDirectory(folderId);
   const temporary = await join(directory, crypto.randomUUID() + ".part");
   const reader = response.body?.getReader();
   if (!reader) throw new Error("歌曲缓存缺少数据流");
@@ -179,8 +185,8 @@ const writeNativeSong = async (
     const path = await join(directory, name);
     checkPreload(signal);
     await rename(temporary, path);
-    await removeNativeSong(key, value, name);
-    return { path, name, size };
+    await removeNativeSong(key, value, path);
+    return { path, name, size, folderId };
   } catch (error) {
     await reader.cancel().catch(() => undefined);
     await remove(temporary).catch(() => undefined);
@@ -231,13 +237,18 @@ export const mobileCache = {
     const keys = await songMeta.keys();
     const values = await Promise.all(keys.map((key) => songMeta.getItem<SongMeta>(key)));
     const songSize = values.reduce((sum, value) => sum + (value?.size ?? 0), 0);
-    return songSize > 0
+    const physical = isTauri() && !isAndroid;
+    return songSize > 0 || physical
       ? [
           ...stats,
           {
             id: "songs",
-            kind: "db" as const,
-            path: isTauri() ? "App Cache" : "Cache Storage",
+            kind: physical ? ("file" as const) : ("db" as const),
+            path: physical
+              ? await currentRoot("cache").catch(() => "")
+              : isTauri()
+                ? "App Cache"
+                : "Cache Storage",
             size: songSize,
           },
         ]
@@ -262,22 +273,20 @@ export const mobileCache = {
     clearLyricStorage(category.prefix);
   },
   clearAllByKind: async (kind: "file" | "db") => {
-    if (kind === "db") {
-      categories.forEach(({ prefix }) => clearLyricStorage(prefix));
-      await mobileCache.clear("songs");
-    }
+    if (kind === "db") categories.forEach(({ prefix }) => clearLyricStorage(prefix));
+    if (kind === (isTauri() && !isAndroid ? "file" : "db")) await mobileCache.clear("songs");
   },
-  getDir: async () => "",
-  pickDir: async () => ({ ok: false as const, reason: "canceled" as const }),
-  resetDir: async () => "",
+  getDir: () => (isTauri() ? currentRoot("cache").catch(() => "") : Promise.resolve("")),
+  pickDir: () => pickStorage("cache"),
+  resetDir: () => resetStorage("cache"),
   song: {
     lookup: async (key: string) => {
       if (!store.get("cache.songCache.enabled")) return null;
       const value = await songMeta.getItem<SongMeta>(key);
       const name = isTauri() ? nativeSongName(key, value) : null;
       if (name && value) {
-        const path = await nativeSongPath(name);
-        if (await exists(path)) {
+        const path = await nativeSongPath(name, value.folderId).catch(() => null);
+        if (path && (await exists(path).catch(() => false))) {
           // 最近使用时间写入失败时，仍可播放已确认存在的文件
           await songMeta
             .setItem(key, { ...value, filePath: name, lastUsedAt: Date.now() })
@@ -296,6 +305,7 @@ export const mobileCache = {
             ? {
                 ...value,
                 filePath: native.name,
+                folderId: native.folderId || undefined,
                 size: value.size || native.size,
                 lastUsedAt: Date.now(),
               }
@@ -304,6 +314,7 @@ export const mobileCache = {
                 source: "netease" as TrackSource,
                 size: native.size,
                 filePath: native.name,
+                folderId: native.folderId || undefined,
                 lastUsedAt: Date.now(),
               };
           await songMeta.setItem(key, next);
@@ -345,7 +356,9 @@ export const mobileCache = {
           source,
           size: native?.size ?? (Number(response.headers.get("content-length")) || 0),
           lastUsedAt: Date.now(),
-          ...(native ? { filePath: native.name } : {}),
+          ...(native
+            ? { filePath: native.name, ...(native.folderId ? { folderId: native.folderId } : {}) }
+            : {}),
         });
         await evictSongs();
         return await mobileCache.song.lookup(key);

@@ -66,3 +66,32 @@ it("REST 拒绝未知路径和错误方法", async () => {
     ),
   );
 });
+
+it("WebSocket 只允许明确的控制命令，拒绝非 JSON 和原型方法", async () => {
+  const { wsCommand } = await import("./controlServices");
+  for (const op of ["play", "stop", "pause", "prev", "next", "setVolume", "seek"]) {
+    expect(await wsCommand(JSON.stringify({ op }))).toEqual({ kind: "ack", op });
+  }
+  for (const data of ["{", "null", '{"op":"constructor"}', '{"op":"search_library"}']) {
+    expect((await wsCommand(data)).kind).toBe("error");
+  }
+});
+it("空闲不发事件，只有连接时推送播放状态和限频的进度", async () => {
+  const { initializeControlServices, publishControlEvent } = await import("./controlServices");
+  await initializeControlServices();
+  publishControlEvent("ended");
+  const change = (count: number) =>
+    mocks.handler!({ payload: { kind: "wsClients", body: String(count) } });
+  change(1);
+  publishControlEvent("position", { position: 100 });
+  publishControlEvent("position", { position: 110 });
+  publishControlEvent("ended");
+  change(0);
+  publishControlEvent("ended");
+  expect(mocks.invoke.mock.calls).toHaveLength(2);
+  expect(JSON.parse(mocks.invoke.mock.calls[0][1].event)).toEqual({
+    kind: "event",
+    type: "position",
+    data: { position: 100 },
+  });
+});

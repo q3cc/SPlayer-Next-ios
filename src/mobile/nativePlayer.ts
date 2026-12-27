@@ -1,5 +1,6 @@
 import { addPluginListener, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
+  AudioDevice,
   FftData,
   IpcResponse,
   LoadOptions,
@@ -26,7 +27,6 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
     isFinished: false,
   };
   let generation = 0;
-  let currentIsCue = false;
   let cover: string | null = null;
   let configuring: Promise<IpcResponse> = Promise.resolve({ success: true });
   let effects = {
@@ -107,6 +107,11 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
               "transitionReady",
               (data) => emit({ type: "transitionReady", data }),
             ),
+            await addPluginListener<{ defaultDevice: string | null }>(
+              "native-audio",
+              "deviceChanged",
+              (data) => emit({ type: "deviceChanged", data }),
+            ),
             await addPluginListener("native-audio", "airplaySession", (value) =>
               console.info("[airplay] native-session", value),
             ),
@@ -147,6 +152,19 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
       .catch((error) => console.warn("[native-audio] 前后台同步失败", error));
   });
 
+  /** iOS 由系统选择输出端口，读取设备时不改动输出或系统音量。 */
+  const outputRoute = async (pauseOnSwitch?: boolean): Promise<IpcResponse<AudioDevice[]>> => {
+    try {
+      const { devices } = await invoke<{ devices: AudioDevice[] }>(
+        "plugin:native-audio|output_route",
+        pauseOnSwitch === undefined ? {} : { pauseOnSwitch },
+      );
+      return { success: true, data: devices };
+    } catch (error) {
+      return { success: false, error: String(error) };
+    }
+  };
+
   /** 所有音效参数统一下发，避免调频段时覆盖其他设置。 */
   const configure = (patch: Partial<typeof effects>): Promise<IpcResponse> => {
     configuring = configuring.then(async () => {
@@ -181,6 +199,7 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
     source: string,
     options: LoadOptions = {},
     transitionId?: string,
+    mode: "gapless" | "crossfade" | "automix" = "gapless",
   ): Promise<IpcResponse<LoadResult>> => {
     let current = transitionId ? generation : ++generation;
     const playbackSource = neteaseCdnUrl(source);
@@ -217,7 +236,13 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
       if (transitionId) {
         const result = await invoke<{ committed: boolean; status?: PlayerStatus }>(
           "plugin:native-audio|gapless",
-          { action: "transition", id: transitionId, source, trackId },
+          {
+            action: "transition",
+            id: transitionId,
+            source,
+            trackId,
+            ...(mode === "gapless" ? {} : { mode }),
+          },
         );
         if (current !== generation || !result.committed || !result.status)
           return { success: false };
@@ -239,12 +264,14 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
         }
         value = await invoke<PlayerStatus>("plugin:native-audio|load", {
           source: downloaded ? downloadFileUrl(downloaded.audioPath) : playbackSource,
+          ...(meta?.cueStartMs != null && meta.cueEndMs != null
+            ? { cueStartMs: meta.cueStartMs, cueEndMs: meta.cueEndMs }
+            : {}),
           autoPlay: options.autoPlay !== false,
           trackId,
         });
         if (current !== generation) return { success: false, error: "已切换歌曲" };
       }
-      currentIsCue = meta?.cueEndMs != null || meta?.cueStartMs != null || !!meta?.cueAudioPath;
       cover = meta?.coverOriginal ?? meta?.cover ?? null;
       mobileMediaSession.setTrack(meta ?? null);
       update(value);
@@ -288,6 +315,18 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
               trackId: null,
             }).catch(() => ({}))
           : {};
+      // AVFoundation 在部分 WAV、FLAC 上不返回内嵌歌词，用与写入相同的标签解析器补读。
+      if (
+        !isAndroid &&
+        meta?.source === "local" &&
+        !meta.cueAudioPath &&
+        !metadata.embeddedLyric &&
+        !downloaded?.externalLyrics.length &&
+        /^(?:file:|\/)/i.test(playbackSource)
+      ) {
+        const { audioTags } = await import("./audioTags");
+        metadata.embeddedLyric = (await audioTags(playbackSource).catch(() => null))?.lyrics;
+      }
       if (current !== generation) return { success: false, error: "已切换歌曲" };
       return {
         success: true,
@@ -347,33 +386,78 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
     ...(isAndroid || import.meta.env.VITE_MOBILE_TARGET === "android"
       ? {}
       : ({
-          /** 原生队列只接收完整的本地文件，CUE 区间沿用普通切歌 */
-          prepareNext: async (id, source, startMs, _preference, options) => {
+          /** 返回系统当前使用的输出端口 */
+          getOutputDevices: () => outputRoute(),
+          /** 显示系统正在使用的首个端口名称 */
+          getDefaultDeviceName: async () => {
+            const route = await outputRoute();
+            return { ...route, data: route.data?.[0]?.name ?? null };
+          },
+          /** 输出始终跟随系统，不保存硬件 ID */
+          getSelectedDeviceName: async () => ({ success: true, data: null }),
+          /** 具体设备只能在原生路由选择器中切换 */
+          setOutputDevice: async (id) => ({ success: id == null }),
+          /** 将切换暂停偏好同步给后台音频会话 */
+          setPauseOnDeviceSwitch: async (enabled) => {
+            const { success, error } = await outputRoute(enabled);
+            return { success, error };
+          },
+          /** 按分轨边界预读本地、下载和缓存文件，拒绝不完整的区间 */
+          prepareNext: async (id, source, startMs, preference, options) => {
             if (
-              currentIsCue ||
-              options?.mode !== "gapless" ||
-              (startMs ?? 0) !== 0 ||
-              options.endMs != null ||
+              (options?.endMs == null
+                ? (startMs ?? 0) !== 0
+                : !Number.isFinite(options.endMs) ||
+                  !Number.isFinite(startMs ?? 0) ||
+                  (startMs ?? 0) < 0 ||
+                  options.endMs <= (startMs ?? 0)) ||
               !/^(?:file:\/\/|\/)/i.test(source)
             )
               return { ready: false };
             await initialize();
-            return invoke<{ ready: boolean }>("plugin:native-audio|gapless", {
-              action: "prepare",
-              id,
-              source,
-            });
+            // 非原速或升降调时不对拍，交叉过渡是否启用由预载服务按回退设置决定。
+            const mode =
+              options?.mode === "automix" && (effects.pitch !== 0 || effects.speed !== 1)
+                ? "crossfade"
+                : (options?.mode ?? "crossfade");
+            return invoke<{ ready: boolean; autoMixStartMs?: number }>(
+              "plugin:native-audio|gapless",
+              {
+                ...(mode === "gapless" ? {} : { mode, preference: preference ?? "standard" }),
+                ...(options?.endMs != null
+                  ? { cueStartMs: startMs ?? 0, cueEndMs: options.endMs }
+                  : {}),
+                action: "prepare",
+                id,
+                source,
+              },
+            );
           },
           /** 按槽位标识撤回未提交的交接 */
           cancelPrepared: (id) =>
             invoke<void>("plugin:native-audio|gapless", { action: "cancel", id }),
           /** 等待曲尾真正切换后再采纳原生进度 */
           transitionPrepared: async (id, source, _remainingMs, _preference, options, mode) => {
-            if (currentIsCue || mode !== "gapless" || !options.meta || options.autoPlay === false)
-              return { success: false };
-            return openTrack(source, options, id);
+            if (!options.meta || options.autoPlay === false) return { success: false };
+            const effective = mode ?? "crossfade";
+            emit({ type: "transition", data: { active: true, mode: effective } });
+            try {
+              return await openTrack(source, options, id, effective);
+            } finally {
+              emit({ type: "transition", data: { active: false, mode: effective } });
+            }
           },
-        } satisfies Pick<PlayerApi, "prepareNext" | "cancelPrepared" | "transitionPrepared">)),
+        } satisfies Pick<
+          PlayerApi,
+          | "prepareNext"
+          | "cancelPrepared"
+          | "transitionPrepared"
+          | "getOutputDevices"
+          | "getDefaultDeviceName"
+          | "getSelectedDeviceName"
+          | "setOutputDevice"
+          | "setPauseOnDeviceSwitch"
+        >)),
     play: () => control("play"),
     syncLikeState: (liked, supported) => mobileMediaSession.setLikeState(liked, supported),
     pause: () => control("pause"),

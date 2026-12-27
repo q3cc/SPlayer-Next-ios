@@ -45,7 +45,7 @@ vi.mock("./shims/store", () => ({
   },
 }));
 vi.mock("./shims/proxy", () => ({ fetchWithProxy: mocks.fetch }));
-vi.mock("@/services/download/resolver", () => ({ resolveDownloadPayload: mocks.resolve }));
+vi.mock("@/services/download/source", () => ({ resolveDownloadSource: mocks.resolve }));
 vi.mock("@tauri-apps/plugin-fs", () => ({
   mkdir: async () => undefined,
   exists: async (path: string) => mocks.files.has(path),
@@ -306,4 +306,38 @@ describe("iOS 下载", () => {
     expect(downloadName("a" + String.fromCharCode(92, 0) + "b")).toBe("a__b");
     expect(downloadName("x".repeat(300))).toHaveLength(70);
   });
+});
+
+it("批量入队后保留元信息、封面、内嵌及另存歌词的选择", async () => {
+  const { mobileDownload } = await import("./download");
+  const req = request();
+  req.tagOptions = {
+    embedMeta: true,
+    embedCover: true,
+    embedLyric: true,
+    writeLrc: true,
+    saveTtml: true,
+  };
+  const selected = { ...req.tagOptions };
+  await mobileDownload.startMany([req]);
+  req.tagOptions.embedMeta = false;
+  await vi.waitFor(() => expect(mocks.media).toHaveBeenCalled());
+  expect(mocks.resolve).toHaveBeenCalledWith(
+    req.track,
+    req.qualityLevel,
+    req.usePlaybackForDownload,
+  );
+  expect(mocks.media.mock.calls[0][0].tagOptions).toEqual(selected);
+});
+
+it("选择跳过同名文件时也跳过所有标签写入", async () => {
+  const { mobileDownload } = await import("./download");
+  mocks.settings.overwritePolicy = "skip";
+  mocks.files.set("/Documents/Downloads/Artist - Song.flac", [99]);
+  const req = request();
+  req.tagOptions.embedMeta = true;
+  await mobileDownload.start(req);
+  await vi.waitFor(async () => expect((await mobileDownload.list())[0].status).toBe("done"));
+  expect(mocks.media).not.toHaveBeenCalled();
+  expect(mocks.files.get("/Documents/Downloads/Artist - Song.flac")).toEqual([99]);
 });

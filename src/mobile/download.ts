@@ -1,8 +1,17 @@
-import { documentDir, join } from "@tauri-apps/api/path";
+import {
+  currentRoot,
+  selectedFolder,
+  downloadLocation,
+  resolveDownloadRef,
+  pickStorage,
+  resetStorage,
+  storageRoot,
+} from "./directories";
+import { join } from "@tauri-apps/api/path";
 import { exists, mkdir, open, remove, rename } from "@tauri-apps/plugin-fs";
 import localforage from "localforage";
 import type { DownloadApi, DownloadRequest, DownloadTask } from "@shared/types/download";
-import { resolveDownloadPayload } from "@/services/download/resolver";
+import { resolveDownloadSource } from "@/services/download/source";
 import { fetchWithProxy } from "./shims/proxy";
 import { store } from "./shims/store";
 import {
@@ -34,7 +43,9 @@ export const downloadName = (value: string): string =>
     .trim()
     .slice(0, 70) || "Unknown";
 
-const getDir = async (): Promise<string> => join(await documentDir(), "Downloads");
+const getDir = (): Promise<string> => currentRoot("download");
+const taskLocations = new Map<string, string>();
+const partialDirectories = new Map<string, string>();
 const active = (task: DownloadTask): boolean =>
   task.status === "queued" || task.status === "downloading";
 
@@ -42,12 +53,11 @@ const active = (task: DownloadTask): boolean =>
 const persist = (): void => {
   persistence = persistence
     .then(async () => {
-      const root = await getDir();
       const snapshot = tasks.map((task) => ({
         ...task,
-        filePath: task.filePath?.startsWith(root + "/")
-          ? task.filePath.slice(root.length + 1)
-          : undefined,
+        filePath: taskLocations.get(task.taskId),
+        partialDirectory:
+          task.status === "downloading" ? partialDirectories.get(task.taskId) : undefined,
       }));
       await storage.setItem("tasks", JSON.parse(JSON.stringify(snapshot)));
     })
@@ -61,21 +71,30 @@ const announce = (task: DownloadTask): void => {
 
 const initialize = (): Promise<void> => {
   initialization ??= (async () => {
-    const root = await getDir();
+    const root = await storageRoot("download", "");
     await mkdir(root, { recursive: true });
-    const saved = await storage.getItem<DownloadTask[]>("tasks").catch(() => null);
+    const saved = await storage
+      .getItem<(DownloadTask & { partialDirectory?: string })[]>("tasks")
+      .catch(() => null);
     const restored = (saved ?? []).slice(0, MAX_TASKS);
     for (const task of restored) {
-      // iOS 重装更新后的沙盒路径会变化，记录只保存 Downloads 内的相对路径。
-      task.filePath =
-        task.filePath && !task.filePath.split("/").includes("..") && !task.filePath.startsWith("/")
-          ? await join(root, task.filePath)
-          : undefined;
+      if (task.filePath) {
+        taskLocations.set(task.taskId, task.filePath);
+        task.filePath = (await resolveDownloadRef(task.filePath)) ?? undefined;
+      }
       if (active(task)) {
+        if (task.status === "downloading") {
+          const folder = await storageRoot("download", task.partialDirectory ?? "").catch(
+            () => null,
+          );
+          if (folder) {
+            const part = await join(folder, downloadName(task.taskId) + ".part");
+            if (await exists(part)) await remove(part).catch(() => undefined);
+          }
+        }
+        delete task.partialDirectory;
         task.status = "interrupted";
         task.finishedAt = Date.now();
-        const part = await join(root, downloadName(task.taskId) + ".part");
-        if (await exists(part)) await remove(part);
       }
     }
     tasks.push(...restored);
@@ -101,11 +120,23 @@ const pump = async (): Promise<void> => {
     if (controller.signal.aborted) throw new Error("canceled");
   };
   try {
-    const resolved = request.url
-      ? request
-      : { ...request, ...(await resolveDownloadPayload(request)) };
+    // 下载前只解析音源。音频落盘后再统一解析两种歌词，避免重复请求或因歌词异常中止音频下载。
+    const source = request.url
+      ? { url: request.url, format: request.declaredFormat, size: request.declaredSize }
+      : await resolveDownloadSource(
+          request.track,
+          request.qualityLevel,
+          request.usePlaybackForDownload,
+        );
     checkCanceled();
-    const url = new URL(resolved.url!);
+    if (!source) throw new Error("no download source");
+    const resolved = {
+      ...request,
+      url: source.url,
+      declaredFormat: source.format,
+      declaredSize: source.size,
+    };
+    const url = new URL(resolved.url);
     if (!["http:", "https:"].includes(url.protocol)) throw new Error("unsupported download URL");
     const response = await fetchWithProxy(url, { signal: controller.signal });
     reader = response.body?.getReader();
@@ -115,7 +146,8 @@ const pump = async (): Promise<void> => {
     const artist = downloadName(task.track.artists.map((item) => item.name).join(", "));
     const title = downloadName(task.track.title);
     const album = downloadName(task.track.album?.name ?? "Unknown Album");
-    const root = await getDir();
+    const directory = selectedFolder("download");
+    const root = await storageRoot("download", directory);
     const dir =
       config.folderScheme === "artist-album"
         ? await join(root, artist, album)
@@ -151,7 +183,9 @@ const pump = async (): Promise<void> => {
     if (config.overwritePolicy === "skip" && (await exists(target))) {
       checkCanceled();
       running.finalizing = true;
-      task.mediaWarning = await saveDownloadMedia(resolved, target).catch(() => true);
+      // 跳过同名文件时也不能改写该文件的标签或封面。
+      const location = await downloadLocation(target);
+      if (location) taskLocations.set(task.taskId, location.ref);
       task.filePath = target;
       task.status = "done";
       task.finishedAt = Date.now();
@@ -165,6 +199,7 @@ const pump = async (): Promise<void> => {
         target = await join(dir, name + " (" + suffix++ + ")." + extension);
       }
     }
+    partialDirectories.set(task.taskId, directory);
     temporary = await join(root, downloadName(task.taskId) + ".part");
     file = await open(temporary, { write: true, create: true, truncate: true });
     task.status = "downloading";
@@ -202,6 +237,8 @@ const pump = async (): Promise<void> => {
     await rename(temporary, target);
     temporary = undefined;
     task.filePath = target;
+    const location = await downloadLocation(target);
+    if (location) taskLocations.set(task.taskId, location.ref);
     task.total = task.received;
     task.mediaWarning = await saveDownloadMedia(resolved, target).catch((error) => {
       console.warn("[download] 离线资料保存失败", error);
@@ -221,6 +258,7 @@ const pump = async (): Promise<void> => {
     await reader?.cancel().catch(() => undefined);
     await file?.close().catch(() => undefined);
     if (temporary) await remove(temporary).catch(() => undefined);
+    partialDirectories.delete(task.taskId);
     if (pending.get(task.taskId) === request) pending.delete(task.taskId);
     running = undefined;
     void pump();
@@ -256,16 +294,9 @@ const enqueue = async (
     total: 0,
     createdAt: Date.now(),
   };
-  pending.set(task.taskId, {
-    ...request,
-    tagOptions: {
-      embedCover: false,
-      embedMeta: false,
-      embedLyric: false,
-      writeLrc: false,
-      saveTtml: false,
-    },
-  });
+  // 入队时冻结这首歌的写入选项，批量解析和重试均沿用用户选择。
+  taskLocations.delete(task.taskId);
+  pending.set(task.taskId, { ...request, tagOptions: { ...request.tagOptions } });
   if (previous) tasks.splice(tasks.indexOf(previous), 1);
   tasks.push(task);
   announce(task);
@@ -327,13 +358,17 @@ export const mobileDownload: DownloadApi & { cancelAll: () => Promise<void> } = 
     if (task.filePath && (await exists(task.filePath))) {
       await removeDownloadMedia(task.filePath);
     }
+    taskLocations.delete(task.taskId);
     tasks.splice(tasks.indexOf(task), 1);
     persist();
   },
   clearFinished: async () => {
     await initialize();
     for (let index = tasks.length - 1; index >= 0; index--)
-      if (!active(tasks[index])) tasks.splice(index, 1);
+      if (!active(tasks[index])) {
+        taskLocations.delete(tasks[index].taskId);
+        tasks.splice(index, 1);
+      }
     persist();
   },
   list: async () => {
@@ -341,8 +376,8 @@ export const mobileDownload: DownloadApi & { cancelAll: () => Promise<void> } = 
     return tasks.map((task) => ({ ...task }));
   },
   getDir,
-  pickDir: async () => ({ ok: false, dir: await getDir(), reason: "canceled" }),
-  resetDir: getDir,
+  pickDir: () => pickStorage("download"),
+  resetDir: () => resetStorage("download"),
   submitResolution: async () => undefined,
   failResolution: async () => undefined,
   onResolve: () => () => undefined,

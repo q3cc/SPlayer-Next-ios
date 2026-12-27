@@ -1,6 +1,9 @@
 use axum::{
     body::{to_bytes, Body},
-    extract::State,
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        FromRequestParts, State,
+    },
     http::{Request, StatusCode},
     response::Response,
     Router,
@@ -15,7 +18,7 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{oneshot, Semaphore};
+use tokio::sync::{broadcast, oneshot, watch, Semaphore};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +41,9 @@ impl Default for Status {
     }
 }
 struct Running {
+    events: Option<broadcast::Sender<String>>,
+    // 服务关闭和密钥轮换时，及时终止已升级的连接。
+    _lifetime: watch::Sender<()>,
     status: Status,
     stop: oneshot::Sender<()>,
     task: tauri::async_runtime::JoinHandle<()>,
@@ -76,7 +82,10 @@ pub struct BridgeRequest {
 }
 #[derive(Clone)]
 struct Endpoint {
-    app: AppHandle,
+    publish: Arc<dyn Fn(BridgeRequest) -> bool + Send + Sync>,
+    events: Option<broadcast::Sender<String>>,
+    lifetime: watch::Receiver<()>,
+    sockets: Arc<Semaphore>,
     shared: Arc<ControlState>,
     kind: String,
     key: String,
@@ -132,6 +141,26 @@ async fn handle(State(endpoint): State<Endpoint>, request: Request<Body>) -> Res
     ) {
         return response(401, "{\"error\":\"invalid access key\"}");
     }
+    if request.uri().path() == "/ws" {
+        let Some(events) = endpoint.events.clone() else {
+            return response(404, r#"{"error":"websocket disabled"}"#);
+        };
+        let Ok(permit) = endpoint.sockets.clone().try_acquire_owned() else {
+            return response(429, r#"{"error":"too many WebSocket clients"}"#);
+        };
+        let (mut parts, _) = request.into_parts();
+        let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
+            return response(400, r#"{"error":"invalid upgrade"}"#);
+        };
+        drop(_permit);
+        return upgrade
+            .max_frame_size(8192)
+            .max_message_size(8192)
+            .on_upgrade(move |socket| async move {
+                let _permit = permit;
+                serve_socket(socket, endpoint, events).await;
+            });
+    }
     let method = request.method().as_str().to_owned();
     let path = request.uri().path().to_owned();
     if endpoint.kind == "mcp" && (method != "POST" || path != "/mcp") {
@@ -156,6 +185,39 @@ async fn handle(State(endpoint): State<Endpoint>, request: Request<Body>) -> Res
     let Ok(body) = String::from_utf8(bytes.to_vec()) else {
         return response(400, "{\"error\":\"invalid UTF-8\"}");
     };
+    let Some(reply) = forward(
+        &endpoint,
+        BridgeRequest {
+            id: 0,
+            kind: endpoint.kind.clone(),
+            method,
+            path,
+            body,
+            accept,
+            protocol,
+        },
+    )
+    .await
+    else {
+        return response(503, r#"{"error":"keep SPlayer in foreground"}"#);
+    };
+    Response::builder()
+        .status(StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
+        .header(
+            "content-type",
+            if reply.content_type == "text/event-stream" {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+        )
+        .header("cache-control", "no-store")
+        .body(Body::from(reply.body))
+        .unwrap()
+}
+
+/// HTTP 和 WebSocket 共用同一条有超时和取消清理的控制通路。
+async fn forward(endpoint: &Endpoint, mut event: BridgeRequest) -> Option<Reply> {
     let id = endpoint.shared.sequence.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     endpoint.shared.pending.lock().unwrap().insert(id, tx);
@@ -163,38 +225,105 @@ async fn handle(State(endpoint): State<Endpoint>, request: Request<Body>) -> Res
         shared: endpoint.shared.clone(),
         id,
     };
-    let event = BridgeRequest {
-        id,
-        kind: endpoint.kind,
-        method,
-        path,
-        body,
-        accept,
-        protocol,
-    };
-    if endpoint
-        .app
-        .emit_to("main", "mobile-control-request", event)
-        .is_err()
-    {
-        return response(503, "{\"error\":\"player unavailable\"}");
+    event.id = id;
+    if !(endpoint.publish)(event) {
+        return None;
     }
-    let result = tokio::time::timeout(Duration::from_secs(15), rx).await;
-    match result {
-        Ok(Ok(reply)) if reply.body.len() <= 1024 * 1024 => Response::builder()
-            .status(StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
-            .header(
-                "content-type",
-                if reply.content_type == "text/event-stream" {
-                    "text/event-stream"
-                } else {
-                    "application/json"
+    let reply = tokio::time::timeout(Duration::from_secs(15), rx)
+        .await
+        .ok()?
+        .ok()?;
+    (reply.body.len() <= 1024 * 1024).then_some(reply)
+}
+
+/// 只在存在订阅者时通知前端推流，避免播放中持续跨进程轮询。
+fn report_clients(endpoint: &Endpoint, count: usize) {
+    (endpoint.publish)(BridgeRequest {
+        id: 0,
+        kind: "wsClients".into(),
+        method: String::new(),
+        path: String::new(),
+        body: count.to_string(),
+        accept: String::new(),
+        protocol: None,
+    });
+}
+
+async fn send_text(socket: &mut WebSocket, text: String) -> bool {
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            socket.send(Message::Text(text.into()))
+        )
+        .await,
+        Ok(Ok(()))
+    )
+}
+
+/// 连接数、消息长度和推送队列均有上限，慢客户端不会阻塞播放。
+async fn serve_socket(
+    mut socket: WebSocket,
+    endpoint: Endpoint,
+    events: broadcast::Sender<String>,
+) {
+    let mut lifetime = endpoint.lifetime.clone();
+    if lifetime.has_changed().is_err() {
+        return;
+    }
+    let mut rx = events.subscribe();
+    let clients = events.receiver_count();
+    report_clients(&endpoint, clients);
+    let session = async {
+        let hello = serde_json::json!({"kind":"hello","clients":clients}).to_string();
+        if !send_text(&mut socket, hello).await {
+            return;
+        }
+        loop {
+            let reply = tokio::select! {
+                packet = rx.recv() => match packet {
+                    Ok(event) => event,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
                 },
-            )
-            .header("cache-control", "no-store")
-            .body(Body::from(reply.body))
-            .unwrap(),
-        _ => response(503, "{\"error\":\"keep SPlayer in foreground\"}"),
+                incoming = socket.recv() => match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let request = BridgeRequest {
+                            id: 0, kind: "ws".into(), method: "WS".into(), path: "/ws".into(),
+                            body: text.to_string(), accept: String::new(), protocol: None,
+                        };
+                        forward(&endpoint, request).await.map(|reply| reply.body)
+                            .unwrap_or_else(|| r#"{"kind":"error","op":"?","error":"player unavailable"}"#.into())
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    Some(Ok(Message::Binary(_))) => r#"{"kind":"error","op":"?","error":"JSON text required"}"#.into(),
+                    _ => break,
+                },
+            };
+            if !send_text(&mut socket, reply).await {
+                break;
+            }
+        }
+    };
+    tokio::select! { _ = lifetime.changed() => (), _ = session => () }
+    drop(rx);
+    if lifetime.has_changed().is_ok() {
+        report_clients(&endpoint, events.receiver_count());
+    }
+}
+
+#[tauri::command]
+pub fn control_broadcast(state: tauri::State<'_, Arc<ControlState>>, event: String) {
+    if event.len() > 1024 * 1024 {
+        return;
+    }
+    if let Some(events) = state
+        .servers
+        .lock()
+        .unwrap()
+        .get("external")
+        .and_then(|server| server.events.as_ref())
+    {
+        let _ = events.send(event);
     }
 }
 
@@ -221,6 +350,7 @@ pub async fn control_stop(
 ) -> Result<(), String> {
     let previous = state.servers.lock().unwrap().remove(&kind);
     if let Some(server) = previous {
+        drop(server._lifetime);
         let _ = server.stop.send(());
         let _ = server.task.await;
     }
@@ -234,6 +364,7 @@ pub async fn control_start(
     kind: String,
     port: u16,
     allow_lan: bool,
+    ws_enabled: Option<bool>,
     key: String,
 ) -> Result<Status, String> {
     if !["mcp", "external"].contains(&kind.as_str())
@@ -245,6 +376,7 @@ pub async fn control_start(
     }
     let previous = state.servers.lock().unwrap().remove(&kind);
     if let Some(server) = previous {
+        drop(server._lifetime);
         let _ = server.stop.send(());
         let _ = server.task.await;
     }
@@ -270,8 +402,15 @@ pub async fn control_start(
         port: Some(port),
         error: None,
     };
+    let events = (kind == "external" && ws_enabled == Some(true)).then(|| broadcast::channel(16).0);
+    let (lifetime, closed) = watch::channel(());
     let endpoint = Endpoint {
-        app,
+        publish: Arc::new(move |event| {
+            app.emit_to("main", "mobile-control-request", event).is_ok()
+        }),
+        events: events.clone(),
+        lifetime: closed,
+        sockets: Arc::new(Semaphore::new(8)),
         shared: state.inner().clone(),
         kind: kind.clone(),
         key,
@@ -291,6 +430,8 @@ pub async fn control_start(
     state.servers.lock().unwrap().insert(
         kind,
         Running {
+            events,
+            _lifetime: lifetime,
             status: status.clone(),
             stop,
             task,
@@ -309,3 +450,7 @@ mod tests {
         assert!(!key_matches("secret", ""));
     }
 }
+
+#[cfg(test)]
+#[path = "control_socket_tests.rs"]
+mod socket_tests;

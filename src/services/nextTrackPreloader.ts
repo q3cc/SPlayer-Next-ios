@@ -64,8 +64,16 @@ const buildContextKey = (track: Track): string => {
     settings.player.songLevel,
     settings.player.transitionMode,
     settings.player.transitionPreference,
+    ...(isIOS
+      ? [
+          status.speed,
+          settings.player.automixCrossfadeFallback,
+          settings.system.cache.songCache.enabled,
+          settings.system.cache.songCache.cacheStreaming,
+        ]
+      : []),
     ...(settings.player.transitionMode === "automix"
-      ? [isAutoMixReady(), status.speed, status.pitch, status.currentTrack?.id]
+      ? [isIOS || isAutoMixReady(), status.speed, status.pitch, status.currentTrack?.id]
       : []),
     settings.player.allowTrialPlay,
     settings.preset.fuckDjMode,
@@ -288,10 +296,10 @@ export const scheduleNextTrackPreload = (): void => {
   }
 
   const candidateTrack = candidateResult.track;
-  if (
+  const downloadsOnly =
     candidateTrack.source !== "local" &&
-    (!settings.system.cache.songCache.enabled || !settings.system.cache.songCache.cacheStreaming)
-  ) {
+    (!settings.system.cache.songCache.enabled || !settings.system.cache.songCache.cacheStreaming);
+  if (downloadsOnly && !isIOS) {
     invalidateNextTrackPreload();
     return;
   }
@@ -320,13 +328,15 @@ export const scheduleNextTrackPreload = (): void => {
 
   void (async () => {
     try {
-      if (candidateTrack.cover) {
-        void preloadCover(neteaseCdnUrl(candidateTrack.cover));
+      // 关闭临时缓存时只查已下载文件，避免为预载访问在线音源。
+      let source: ResolvedTrackSource | null;
+      if (downloadsOnly) {
+        const path = await window.api.download.lookup(candidateTrack);
+        source = path ? { source: path, fromCache: false, provider: "download" } : null;
+      } else {
+        if (candidateTrack.cover) void preloadCover(neteaseCdnUrl(candidateTrack.cover));
+        source = await resolveTrackSource(candidateTrack, { silent: true });
       }
-      // 音源预拉取
-      let source = await resolveTrackSource(candidateTrack, {
-        silent: true,
-      });
       if (token !== currentToken) return;
       if (!source) {
         invalidateNextTrackPreload();
@@ -351,7 +361,16 @@ export const scheduleNextTrackPreload = (): void => {
           mode === "crossfade" && cueEndMs == null ? undefined : { mode, endMs: cueEndMs },
         );
         if (token !== currentToken) return;
-        if (result.ready) preparedId = id;
+        if (
+          result.ready &&
+          !(
+            isIOS &&
+            mode === "automix" &&
+            result.autoMixStartMs == null &&
+            !settings.player.automixCrossfadeFallback
+          )
+        )
+          preparedId = id;
         autoMixStartMs = result.autoMixStartMs;
       }
       if (!preparedId) {
@@ -382,7 +401,7 @@ export const scheduleNextTrackPreload = (): void => {
 export const installNextTrackPreloadWatchers = (): void => {
   if (stopContextWatch) return;
   const settings = useSettingsStore();
-  if (settings.player.transitionMode === "automix")
+  if (!isIOS && settings.player.transitionMode === "automix")
     stopAutoMixComponents = connectAutoMixComponents();
   const status = useStatusStore();
   const streaming = useStreamingStore();
@@ -392,8 +411,9 @@ export const installNextTrackPreloadWatchers = (): void => {
       settings.player.preloadNextTrack,
       settings.player.transitionMode,
       settings.player.transitionPreference,
+      ...(isIOS ? [status.speed, settings.player.automixCrossfadeFallback] : []),
       ...(settings.player.transitionMode === "automix"
-        ? [isAutoMixReady(), status.speed, status.pitch]
+        ? [isIOS || isAutoMixReady(), status.speed, status.pitch]
         : []),
       settings.system.cache.songCache.enabled,
       settings.system.cache.songCache.cacheStreaming,
@@ -430,7 +450,7 @@ export const installNextTrackPreloadWatchers = (): void => {
         .join(";"),
     ],
     () => {
-      if (settings.player.transitionMode === "automix") {
+      if (!isIOS && settings.player.transitionMode === "automix") {
         stopAutoMixComponents ??= connectAutoMixComponents();
       } else {
         stopAutoMixComponents?.();

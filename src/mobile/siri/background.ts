@@ -79,7 +79,8 @@ export const run = async (request: Request): Promise<unknown> => {
   }
   const track = request.track;
   if (!track) throw new Error("没有可播放的歌曲");
-  if (track.source === "local" && track.path) return { url: track.path, isTrial: false };
+  if (track.source === "local" && track.path)
+    return { url: track.cueAudioPath ?? track.path, isTrial: false };
   const resolve = async (track: Track) =>
     track.source === "netease"
       ? await resolveNeteaseUrl(track, request.quality)

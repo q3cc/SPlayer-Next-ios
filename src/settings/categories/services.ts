@@ -223,6 +223,13 @@ const servicesCategory: SettingCategory = {
                 defaultValue: false,
               },
               {
+                key: "externalApiWs",
+                type: "switch",
+                visible: () => isIOS,
+                binding: { store: "settings", path: "system.externalApi.wsEnabled" },
+                defaultValue: false,
+              },
+              {
                 key: "externalApiAllowLan",
                 type: "switch",
                 binding: { store: "settings", path: "system.externalApi.allowLan" },

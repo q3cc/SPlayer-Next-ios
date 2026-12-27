@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   files: new Map<string, string | Uint8Array>(),
   index: new Map<string, string[]>(),
   fetch: vi.fn(),
+  lyric: vi.fn(),
 }));
 
 vi.mock("localforage", () => ({
@@ -44,6 +45,7 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
     };
   },
 }));
+vi.mock("@/services/download/lyric", () => ({ resolveDownloadLyric: mocks.lyric }));
 vi.mock("./shims/proxy", () => ({ fetchWithProxy: mocks.fetch }));
 
 const track = {
@@ -73,6 +75,7 @@ const request: DownloadRequest = {
 
 beforeEach(() => {
   mocks.files.clear();
+  mocks.lyric.mockReset();
   mocks.index.clear();
   mocks.fetch.mockReset().mockResolvedValue(
     new Response(new Uint8Array([1, 2, 3]), {
@@ -138,4 +141,72 @@ it("重新下载附属资源失败时保留同一首歌已有的本地封面", a
   mocks.fetch.mockRejectedValue(new Error("offline"));
   await saveDownloadMedia(request, path);
   expect((await findDownloadMedia(track))?.coverPath).toBe(path + ".cover.jpg");
+});
+
+it("另存标准歌词并保留用户已有的同名文件，删除音频时保留导出文件", async () => {
+  const { saveDownloadMedia, removeDownloadMedia } = await import("./downloadMedia");
+  const stem = "/Documents/Downloads/export";
+  const path = stem + ".wav";
+  mocks.files.set(path, new Uint8Array([1]));
+  mocks.files.set(stem + ".lrc", "手动修订");
+  await saveDownloadMedia(
+    { ...request, tagOptions: { ...request.tagOptions, writeLrc: true, saveTtml: true } },
+    path,
+  );
+  expect(mocks.files.get(stem + ".ttml")).toBe(request.ttmlText);
+  await removeDownloadMedia(path);
+  expect(mocks.files.get(stem + ".lrc")).toBe("手动修订");
+  expect(mocks.files.get(stem + ".ttml")).toBe(request.ttmlText);
+  expect(mocks.files.has(path + ".ttml")).toBe(false);
+});
+
+it("其他应用写入的旁文件不能借用删除操作移除同目录的任意文件", async () => {
+  const { removeDownloadMedia, readDownloadMedia } = await import("./downloadMedia");
+  const path = "/Documents/Downloads/test.wav";
+  const other = "/Documents/Downloads/other.lrc";
+  mocks.files.set(path, new Uint8Array([1]));
+  mocks.files.set(other, "保留");
+  mocks.files.set(
+    path + ".splayer.json",
+    JSON.stringify({ track, cover: "other.lrc", lyrics: [{ format: "lrc", path: "other.lrc" }] }),
+  );
+  expect(await readDownloadMedia(path)).toMatchObject({ externalLyrics: [], coverPath: undefined });
+  await removeDownloadMedia(path);
+  expect(mocks.files.get(other)).toBe("保留");
+});
+
+it("只查询一次歌词并保存两种格式，已有歌词可离线转为另一种格式", async () => {
+  const { saveDownloadMedia } = await import("./downloadMedia");
+  const path = "/Documents/Downloads/one.wav";
+  mocks.files.set(path, new Uint8Array([1]));
+  mocks.lyric.mockResolvedValueOnce({ content: request.lyricText, format: "lrc" });
+  const withoutText = { ...request, lyricText: undefined, ttmlText: undefined };
+  expect(await saveDownloadMedia(withoutText, path)).toBe(false);
+  expect(mocks.lyric).toHaveBeenCalledOnce();
+  for (const suffix of [".lrc", ".ttml"])
+    expect(mocks.files.get(path + suffix)).toContain("离线歌词");
+  mocks.files.delete(path + ".ttml");
+  mocks.fetch.mockResolvedValueOnce(
+    new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/jpeg" } }),
+  );
+  expect(
+    await saveDownloadMedia(
+      { ...request, ttmlText: undefined, coverUrl: "https://example.test/cover.jpg" },
+      path,
+    ),
+  ).toBe(false);
+  expect(mocks.files.get(path + ".ttml")).toContain("离线歌词");
+  expect(mocks.lyric).toHaveBeenCalledOnce();
+});
+
+it("歌词服务异常不影响已保存的音频及离线索引", async () => {
+  const { saveDownloadMedia, findDownloadMedia } = await import("./downloadMedia");
+  const path = "/Documents/Downloads/offline.wav";
+  mocks.files.set(path, new Uint8Array([1]));
+  mocks.lyric.mockRejectedValueOnce(new Error("offline"));
+  expect(
+    await saveDownloadMedia({ ...request, lyricText: undefined, ttmlText: undefined }, path),
+  ).toBe(true);
+  expect(mocks.lyric).toHaveBeenCalledOnce();
+  expect((await findDownloadMedia(track))?.audioPath).toBe(path);
 });

@@ -1071,6 +1071,7 @@
       "description": "自动调节不同歌曲之间的音量差异"
     },
     "transitionMode": {
+      "iosDescription": "无过渡时，已预载的歌曲可无缝接续。交叉过渡会重叠两首歌。AutoMix 在本机分析首尾节拍与响度，节奏合适时对拍混音。需要下一首已下载或缓存。",
       "label": "过渡方式",
       "description": "调整歌曲在交替时的播放效果",
       "none": "无过渡",
@@ -1141,13 +1142,14 @@
     },
     "gapless": {
       "label": "无缝接续",
-      "description": "预载下一首，连续播放本地、已下载或已缓存的歌曲。在线预载会增加流量消耗"
+      "description": "预载下一首，曲尾直接接续。选择交叉过渡或 AutoMix 时优先混音，暂停和继续的淡入淡出仍独立生效。在线预载会增加流量消耗"
     },
     "preloadNextTrack": {
       "label": "预载下一首歌曲",
       "description": "提前缓存并解码下一曲，可能会增加网络占用"
     },
     "outputDevice": {
+      "iosDescription": "点按设备名称旁的图标，选择扬声器、耳机或 AirPlay 设备",
       "label": "输出设备",
       "description": "选择音频输出设备",
       "default": "系统默认"
@@ -1168,6 +1170,7 @@
       }
     },
     "pauseOnDeviceSwitch": {
+      "iosDescription": "切换到其他输出设备时暂停。断开耳机时始终暂停，避免突然外放",
       "label": "切换时暂停播放",
       "description": "切换输出设备时暂停播放，例如蓝牙设备的断联"
     },
@@ -1462,7 +1465,12 @@
       "am": "仅 AM",
       "amFirst": "AM 优先"
     },
+    "localArtistAvatars": {
+      "label": "自动获取本地歌手头像",
+      "description": "按歌手名查询当前搜索平台，找不到头像时再查询 MusicBrainz 和 TheAudioDB。不会上传歌曲文件。"
+    },
     "autoImmersive": {
+      "iosDescription": "全屏播放器闲置 5 秒后隐藏控制栏，轻触可恢复",
       "label": "自动沉浸模式",
       "description": "鼠标静止或离开窗口时，自动隐藏全屏播放器顶/底栏与鼠标"
     },
@@ -1957,6 +1965,7 @@
       "description": "在播放栏显示在线音质标签，可点击快速切换音质"
     },
     "fontConfig": {
+      "iosDescription": "从设备已安装的字体中选择界面和歌词字体，也可以按语言分别设置",
       "label": "字体配置",
       "description": "统一配置应用、歌词和外部歌词窗口的字体",
       "title": "字体配置",
@@ -2479,6 +2488,7 @@
       "lyricMatch": "歌词匹配缓存"
     },
     "enableSongCache": {
+      "iosDescription": "缓存在线音频以便预载。关闭后，本地和已下载的歌曲仍可无缝接续或混音",
       "label": "歌曲缓存",
       "description": "播放在线歌曲时缓存至本地，提升加载速度"
     },
@@ -2589,7 +2599,9 @@
         "label": "分析运行时"
       }
     },
-    "mobileControlHint": "请保持 SPlayer 在前台。局域网控制使用 HTTP，仅在可信网络开启；连接密钥可控制播放，请勿公开。当前支持 REST 控制，不提供 WebSocket 推送。",
+    "storageAccessError": "无法访问文件夹，请重新选择可写目录",
+    "mobileStorageHint": "新文件将保存到所选位置的 SPlayer 专用子目录。现有文件保留在原位置。",
+    "mobileControlHint": "请保持 SPlayer 在前台。HTTP 和 WebSocket 连接都需携带 X-API-Key。仅在可信局域网开启远程访问，请勿公开密钥。",
     "mobileControlCopy": "复制外部控制连接配置",
     "mobileMcpHint": "请保持 SPlayer 在前台。电脑连接手机需开启局域网访问，并使用此处的手机地址。HTTP 连接不加密，仅在可信网络使用，请勿公开密钥。",
     "mcpAllowLan": {

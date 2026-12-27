@@ -81,10 +81,17 @@ it("iOS 歌曲缓存写入 AppCache 并返回原生播放器可读取的文件 U
   expect(source).toMatch(/^file:\/\/\/app\/cache\/splayer-song-cache\/[\da-f-]+\.m4a$/);
   expect(writeFile).toHaveBeenCalledOnce();
   expect(await mobileCache.getStats()).toContainEqual(
-    expect.objectContaining({ id: "songs", path: "App Cache", size: 3 }),
+    expect.objectContaining({
+      id: "songs",
+      kind: "file",
+      path: "/app/cache/splayer-song-cache",
+      size: 3,
+    }),
   );
 
-  await mobileCache.clear("songs");
+  await mobileCache.clearAllByKind("db");
+  expect(files.size).toBe(1);
+  await mobileCache.clearAllByKind("file");
   expect(remove).toHaveBeenCalledOnce();
   expect(files.size).toBe(0);
 });

@@ -1,5 +1,6 @@
 import localforage from "localforage";
-import { documentDir, join } from "@tauri-apps/api/path";
+import { downloadLocation, resolveDownloadRef, nativePath } from "./directories";
+import { join } from "@tauri-apps/api/path";
 import { exists, open, readTextFile, remove, rename, writeTextFile } from "@tauri-apps/plugin-fs";
 import type { DownloadRequest } from "@shared/types/download";
 import type { Track } from "@shared/types/player";
@@ -26,7 +27,6 @@ export interface DownloadMedia {
 const identity = (
   track: Pick<Track, "id" | "source" | "serverId" | "originalId" | "path">,
 ): string => JSON.stringify([track.source, track.serverId ?? "", track.originalId ?? track.id]);
-const rootDirectory = async (): Promise<string> => join(await documentDir(), "Downloads");
 const relativePath = (root: string, path: string): string | null =>
   path.startsWith(root + "/") ? path.slice(root.length + 1) : null;
 const restorePath = async (root: string, path: string): Promise<string | null> =>
@@ -40,15 +40,24 @@ export const downloadFileUrl = (path: string): string =>
 
 /** 下载附属文件只存相对路径，iOS 更新后的沙盒变化不影响离线播放。 */
 export const readDownloadMedia = async (source: string): Promise<DownloadMedia | null> => {
-  const root = await rootDirectory();
-  const path = source.startsWith("file:") ? decodeURIComponent(new URL(source).pathname) : source;
-  if (!relativePath(root, path)) return null;
+  const path = nativePath(source);
+  const location = await downloadLocation(path);
+  if (!location) return null;
+  const { root } = location;
   try {
     if (!(await exists(path))) return null;
     const record = JSON.parse(await readTextFile(path + ".splayer.json")) as MediaRecord;
-    const coverPath = record.cover ? await restorePath(root, record.cover) : null;
+    // 自定义目录中的旁文件可由其他应用修改，只采纳当前音频自己的资源。
+    const stem = relativePath(root, path);
+    if (!stem || !record.track?.id || !Array.isArray(record.lyrics)) return null;
+    const coverPath =
+      record.cover && ["jpg", "png", "webp"].some((ext) => record.cover === stem + ".cover." + ext)
+        ? await restorePath(root, record.cover)
+        : null;
     const externalLyrics: DownloadMedia["externalLyrics"] = [];
     for (const lyric of record.lyrics) {
+      if (!["lrc", "ttml"].includes(lyric.format) || lyric.path !== stem + "." + lyric.format)
+        continue;
       const lyricPath = await restorePath(root, lyric.path);
       if (lyricPath && (await exists(lyricPath)))
         externalLyrics.push({ format: lyric.format, path: lyricPath });
@@ -70,9 +79,8 @@ export const findDownloadMedia = async (
 ): Promise<DownloadMedia | null> => {
   if (track.source === "local") return track.path ? readDownloadMedia(track.path) : null;
   const paths = (await index.getItem<string[]>(identity(track))) ?? [];
-  const root = await rootDirectory();
   for (const relative of [...paths].reverse()) {
-    const path = await restorePath(root, relative);
+    const path = await resolveDownloadRef(relative);
     const media = path ? await readDownloadMedia(path) : null;
     if (media && identity(media.track) === identity(track)) return media;
   }
@@ -80,8 +88,12 @@ export const findDownloadMedia = async (
 };
 
 /** 逐块写入封面并限制体积，避免下载原图时让整张图片常驻 JS 内存。 */
-const saveCover = async (url: string, stem: string): Promise<string> => {
-  const response = await fetchWithProxy(neteaseCdnUrl(url));
+export const saveCover = async (
+  url: string,
+  stem: string,
+  signal?: AbortSignal,
+): Promise<string> => {
+  const response = await fetchWithProxy(neteaseCdnUrl(url), { signal });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw new Error("invalid cover response");
@@ -147,9 +159,9 @@ export const saveDownloadMedia = async (
   request: DownloadRequest,
   audioPath: string,
 ): Promise<boolean> => {
-  const root = await rootDirectory();
-  const relativeAudio = relativePath(root, audioPath);
-  if (!relativeAudio) throw new Error("download outside Downloads");
+  const location = await downloadLocation(audioPath);
+  if (!location) throw new Error("download outside Downloads");
+  const { root, ref: relativeAudio } = location;
   const previous = await readDownloadMedia(audioPath);
   if (!previous) await remove(audioPath + ".splayer.json").catch(() => undefined);
   const sameTrack = previous && identity(previous.track) === identity(request.track);
@@ -167,7 +179,7 @@ export const saveDownloadMedia = async (
       : [],
   };
   let warning = false;
-  const coverUrl = request.track.cover || request.coverUrl || request.track.coverOriginal;
+  const coverUrl = request.coverUrl || request.track.coverOriginal || request.track.cover;
   if (coverUrl) {
     try {
       record.cover = relativePath(root, await saveCover(coverUrl, stem))!;
@@ -176,32 +188,75 @@ export const saveDownloadMedia = async (
       console.warn("[download] 下载封面保存失败", error);
     }
   }
-  try {
-    let { lyricText, ttmlText } = request;
-    if (!lyricText && !ttmlText) {
-      const { resolveDownloadLyric } = await import("@/services/download/lyric");
+  let { lyricText, ttmlText } = request;
+  if (!lyricText || !ttmlText) {
+    try {
       const { buildDownloadLyric } = await import("@/utils/lyric/serialize");
-      const lyric = await resolveDownloadLyric(request.track);
+      // 已随请求提供一份歌词时，直接在本机转换另一种格式。
+      const lyric = ttmlText
+        ? { content: ttmlText, format: "ttml" as const }
+        : lyricText
+          ? { content: lyricText, format: "lrc" as const }
+          : await (await import("@/services/download/lyric")).resolveDownloadLyric(request.track);
       if (lyric) {
-        lyricText = buildDownloadLyric(lyric, lyric.format, request.lyricFileFormat) ?? undefined;
-        ttmlText = buildDownloadLyric(lyric, lyric.format, "ttml") ?? undefined;
+        lyricText ||= buildDownloadLyric(lyric, lyric.format, request.lyricFileFormat) ?? undefined;
+        ttmlText ||= buildDownloadLyric(lyric, lyric.format, "ttml") ?? undefined;
       }
+    } catch (error) {
+      warning = true;
+      console.warn("[download] 下载歌词解析失败", error);
     }
-    for (const [format, text] of [
-      ["lrc", lyricText],
-      ["ttml", ttmlText],
-    ] as const) {
-      if (!text?.trim()) continue;
+  }
+  for (const [format, text, exportFile] of [
+    ["lrc", lyricText, request.tagOptions.writeLrc],
+    ["ttml", ttmlText, request.tagOptions.saveTtml],
+  ] as const) {
+    if (!text?.trim()) continue;
+    try {
       const path = stem + "." + format;
       await writeTextFile(path, text);
       record.lyrics = [
         ...record.lyrics.filter((lyric) => lyric.format !== format),
         { format, path: relativePath(root, path)! },
       ];
+      if (exportFile) {
+        // 另存的标准同名歌词归用户所有，保留手工编辑的文件且不随任务删除。
+        const exported = stem.replace(/\.[^./]+$/, "") + "." + format;
+        if (!(await exists(exported))) await writeTextFile(exported, text, { createNew: true });
+      }
+    } catch (error) {
+      warning = true;
+      console.warn("[download] 下载歌词保存失败", error);
     }
-  } catch (error) {
-    warning = true;
-    console.warn("[download] 下载歌词保存失败", error);
+  }
+  const { embedCover, embedLyric, embedMeta } = request.tagOptions;
+  if (embedCover || embedLyric || embedMeta) {
+    const coverPath = embedCover && record.cover ? await restorePath(root, record.cover) : null;
+    const edit = {
+      ...(embedMeta
+        ? {
+            title,
+            artist: artists.map((item) => item.name).join(" / "),
+            album: album?.name,
+            albumArtist: album?.artist,
+            year: request.track.year ?? album?.year,
+            trackNumber: request.track.track,
+            discNumber: request.track.disc,
+            genre: request.track.genre,
+          }
+        : {}),
+      ...(coverPath ? { coverPath } : {}),
+      ...(embedLyric && lyricText?.trim() ? { lyrics: lyricText } : {}),
+    };
+    if (Object.keys(edit).length) {
+      try {
+        const { audioTags } = await import("./audioTags");
+        await audioTags(audioPath, edit);
+      } catch (error) {
+        warning = true;
+        console.warn("[download] 无法嵌入全部资料，保留离线文件", error);
+      }
+    }
   }
   const metadataPart = audioPath + ".splayer.json.part";
   try {
@@ -237,17 +292,65 @@ export const saveDownloadMedia = async (
 
 /** 删除歌曲时一起移除下载附属文件；清空历史记录不会调用此方法。 */
 export const removeDownloadMedia = async (audioPath: string): Promise<void> => {
+  const location = await downloadLocation(audioPath);
+  if (!location) throw new Error("download outside Downloads");
   const media = await readDownloadMedia(audioPath);
   await remove(audioPath);
   if (!media) return;
-  const root = await rootDirectory();
   for (const path of [media.coverPath, ...media.externalLyrics.map((lyric) => lyric.path)]) {
     if (path) await remove(path);
   }
   await remove(audioPath + ".splayer.json");
   const key = identity(media.track);
   const paths = (await index.getItem<string[]>(key)) ?? [];
-  const next = paths.filter((path) => path !== relativePath(root, audioPath));
+  const next = paths.filter((path) => path !== location.ref);
   if (next.length) await index.setItem(key, next);
   else await index.removeItem(key);
+};
+
+/** 用户编辑过已下载歌曲后，同步应用离线索引，防止旧的封面或标题覆盖新标签。 */
+export const updateDownloadTags = async (
+  path: string,
+  track: Track,
+  coverPath?: string,
+  lyrics?: string,
+): Promise<void> => {
+  const location = await downloadLocation(path);
+  if (!location) return;
+  const previous = await readDownloadMedia(path);
+  if (!previous) return;
+  const { root } = location;
+  let cover = previous.coverPath;
+  if (coverPath) {
+    const { readFile, writeFile } = await import("@tauri-apps/plugin-fs");
+    const next = path + ".cover.jpg";
+    await writeFile(next, await readFile(coverPath));
+    cover = next;
+  }
+  let files = previous.externalLyrics;
+  if (lyrics !== undefined) {
+    files = [];
+    if (lyrics) {
+      await writeTextFile(path + ".lrc", lyrics);
+      files.push({ format: "lrc", path: path + ".lrc" });
+    }
+  }
+  const record: MediaRecord = {
+    track: {
+      ...previous.track,
+      title: track.title,
+      artists: track.artists,
+      album: track.album,
+      year: track.year,
+      genre: track.genre,
+    },
+    cover: cover ? (relativePath(root, cover) ?? undefined) : undefined,
+    lyrics: files.map((item) => ({ format: item.format, path: relativePath(root, item.path)! })),
+  };
+  await writeTextFile(path + ".splayer.json.part", JSON.stringify(record));
+  await rename(path + ".splayer.json.part", path + ".splayer.json");
+  const retained = new Set([cover, ...files.map((item) => item.path)]);
+  for (const old of [previous.coverPath, ...previous.externalLyrics.map((item) => item.path)]) {
+    if (old && !retained.has(old)) await remove(old).catch(() => undefined);
+  }
 };

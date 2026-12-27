@@ -50,6 +50,12 @@ class AudioEntry {
 
     /// FLAC 使用元数据采样数，避免压缩码率估算时长。
     var exactDuration: Double?
+    /// 相对于本地文件的时间区间，进度和跳转坐标始终以分轨开头为零点。
+    var segment: Range<Double>?
+    /// 渲染线程持锁取快照，取消时清空，避免改写环形缓冲里的原音。
+    var outgoingMix: SongTransition?
+    var primedReader: LocalPCMReader?
+    var resumeAt: Double = 0
 
     /// Hold the seek time, if a seek was requested
     var seekTime: Double

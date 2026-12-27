@@ -171,14 +171,16 @@ final class AudioPlayerRenderProcessor: NSObject {
             let remaining = Int(totalFramesCopied) - offset
             let count = frames.lastFrameQueued < 0 ? remaining : min(remaining, max(0, frames.lastFrameQueued - frames.played))
             frames.played += count
+            let mix = current.outgoingMix
+            let untilEnd = frames.lastFrameQueued - position.frame
             let lastFramePlayed = frames.played == frames.lastFrameQueued
             current.lock.unlock()
 
-            if !isMuted, count > 0, let pointer = bufferList.mBuffers.mData,
-               let processor = rendererContext.pcmProcessor {
+            if !isMuted, count > 0, let pointer = bufferList.mBuffers.mData {
                 let samples = UnsafeMutableBufferPointer(start: pointer.assumingMemoryBound(to: Float.self) + offset * 2,
                                                          count: count * 2)
-                processor.mix(samples, at: position)
+                rendererContext.pcmProcessor?.mix(samples, at: position)
+                mix?.mix(samples, remaining: untilEnd)
             }
             offset += count
             guard lastFramePlayed,

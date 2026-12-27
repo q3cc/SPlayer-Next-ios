@@ -18,8 +18,8 @@ ferrous-opencc = { version = "0.4", features = ["full"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-axum = "0.8"
-tokio = { version = "1", features = ["net", "sync", "time"] }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["macros", "net", "sync", "time"] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
@@ -30,8 +30,20 @@ tauri-plugin-opener = "2"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 libc = "0.2"
+lofty = "0.24"
+anyhow = "1"
+tempfile = "3"
+url = "2"
 tauri-plugin-ipa-update = { path = "plugins/ipa-update" }
 tauri-plugin-lyric-pip = { path = "plugins/lyric-pip" }
+
+[dev-dependencies]
+anyhow = "1"
+lofty = "0.24"
+tempfile = "3"
+url = "2"
+tokio-tungstenite = "0.29"
+futures-util = "0.3"
 
 [features]
 default = ["custom-protocol"]

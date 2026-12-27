@@ -1,10 +1,11 @@
 import { mount } from "@vue/test-utils";
-import { defineComponent, nextTick, ref } from "vue";
+import { defineComponent, nextTick, ref, reactive } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
 import { useMobileImmersiveMode } from "./useMobileImmersiveMode";
 
+const player = reactive({ autoImmersive: true });
 vi.mock("@/stores/settings", () => ({
-  useSettingsStore: () => ({ player: { autoImmersive: false } }),
+  useSettingsStore: () => ({ player }),
 }));
 vi.mock("@/utils/config", () => ({ isIOS: true, isMobile: true }));
 afterEach(() => vi.useRealTimers());
@@ -33,6 +34,10 @@ it("展开五秒自动隐藏，操作恢复，拖动期间不隐藏，收起清�
   controls.onPointerUp();
   vi.advanceTimersByTime(5000);
   expect(controls.immersive.value).toBe(true);
+  player.autoImmersive = false;
+  await nextTick();
+  vi.advanceTimersByTime(7000);
+  expect(controls.immersive.value).toBe(false);
   controls.onActivity();
   expect(controls.immersive.value).toBe(false);
   expanded.value = false;

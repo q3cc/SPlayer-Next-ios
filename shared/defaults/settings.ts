@@ -43,6 +43,7 @@ export const defaultSystemConfig: SystemConfig = {
   library: {
     scanDirs: [],
     hiddenFolders: [],
+    artistAvatars: true,
     minDurationMs: 30_000,
     artistSeparators: ["/", "&", ";", ",", "×", "|", "、", "，", "feat.", "ft."],
   },

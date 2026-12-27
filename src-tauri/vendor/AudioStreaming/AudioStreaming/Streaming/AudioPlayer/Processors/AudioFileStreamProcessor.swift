@@ -544,9 +544,10 @@ final class AudioFileStreamProcessor {
 
     /// 从完整文件的包表读取精确时长，避免压缩数据按平均码率估算
     func openLocalFile(_ entry: AudioEntry) -> Bool {
-        guard let url = entry.localURL, let reader = LocalPCMReader(url: url, output: outputAudioFormat) else {
+        guard let url = entry.localURL, let reader = entry.primedReader ?? LocalPCMReader(url: url, output: outputAudioFormat, segment: entry.segment) else {
             return false
         }
+        entry.primedReader = nil
         localReader = reader
         entry.lock.withLock {
             entry.audioStreamFormat = reader.format
@@ -561,7 +562,7 @@ final class AudioFileStreamProcessor {
     func readLocalFile(_ entry: AudioEntry) -> Bool {
         guard let reader = localReader else { return false }
         let finished = writePCM(entry) { count, output in
-            ExtAudioFileRead(reader.file, &count, &output)
+            reader.read(&count, &output)
         }
         if finished { localReader = nil }
         return finished

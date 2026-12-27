@@ -249,6 +249,13 @@ open class AudioPlayer {
         play(audioEntry: audioEntry)
     }
 
+    /// 按指定区间解码本地文件，不复制整张专辑。
+    public func play(url: URL, segment: Range<Double>) {
+        let entry = entryProvider.provideAudioEntry(url: url)
+        entry.segment = segment
+        play(audioEntry: entry)
+    }
+
     private func play(audioEntry: AudioEntry) {
         audioEntry.delegate = self
 
@@ -319,13 +326,24 @@ open class AudioPlayer {
     }
 
     /// 只允许在当前曲还在播放时追加一个本地续播项，返回本次入队的唯一标识
-    public func enqueueContinuation(url: URL) -> AudioEntryId? {
+    public func enqueueContinuation(url: URL, segment: Range<Double>? = nil, mix: SongTransition? = nil) -> AudioEntryId? {
         guard url.isFileURL else { return nil }
         let entry = entryProvider.provideAudioEntry(url: url)
+        entry.segment = segment
         let accepted = serializationQueue.sync { () -> Bool in
             guard continuation == nil, entriesQueue.isEmpty,
-                  playerContext.entriesLock.withLock(body: { playerContext.audioPlayingEntry != nil }),
+                  let playing = playerContext.entriesLock.withLock(body: { playerContext.audioPlayingEntry }),
                   playerContext.internalState.contains(.running) else { return false }
+            if let mix {
+                // 预读被延迟或用户拖进交接区间时不跳过下一首开头。
+                guard playing.duration() - playing.progress >= mix.duration, let reader = mix.reader else {
+                    return false
+                }
+                entry.primedReader = reader
+                entry.resumeAt = mix.resumeAt
+                mix.reader = nil
+                playing.lock.withLock { playing.outgoingMix = mix }
+            }
             continuation = entry
             entry.delegate = self
             entriesQueue.enqueue(item: entry, type: .upcoming)
@@ -349,6 +367,9 @@ open class AudioPlayer {
 
     /// 在序列化队列内裁掉尾部预读数据，再由音源队列关闭文件
     private func discardContinuation(_ entry: AudioEntry) {
+        if let playing = playerContext.entriesLock.withLock(body: { playerContext.audioPlayingEntry }) {
+            playing.lock.withLock { playing.outgoingMix = nil }
+        }
         continuation = nil
         entry.discarded.write { $0 = true }
         entriesQueue.remove(item: entry, type: .upcoming)
@@ -853,7 +874,10 @@ open class AudioPlayer {
         playerContext.entriesLock.lock()
         playerContext.audioReadingEntry = entry
         playerContext.entriesLock.unlock()
-        if !fileStreamProcessor.openLocalFile(entry) { entry.seek(at: 0) }
+        if !fileStreamProcessor.openLocalFile(entry) {
+            if entry.segment != nil { raiseUnexpected(error: .codecError); return }
+            entry.seek(at: 0)
+        }
 
         if startPlaying {
             if shouldClearQueue {
@@ -875,7 +899,7 @@ open class AudioPlayer {
         if let nextEntry = nextEntry {
             if !isPlayingSameItemProbablySeek {
                 nextEntry.lock.withLock {
-                    nextEntry.seekTime = 0
+                    nextEntry.seekTime = nextEntry.resumeAt
                 }
                 nextEntry.seekRequest.lock.withLock {
                     nextEntry.seekRequest.requested = false

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { store } from "./shims/store";
+import { isAndroid } from "./platform";
 import type { ExternalApiStatus, McpStatus } from "@shared/types/settings";
 
 type Kind = "mcp" | "external";
@@ -37,13 +38,70 @@ const key = (kind: Kind): string => {
 
 interface ControlRequest {
   id: number;
-  kind: Kind;
+  kind: Kind | "ws" | "wsClients";
   method: string;
   path: string;
   body: string;
   accept: string;
   protocol?: string;
 }
+let wsClients = 0;
+let lastPosition = -Infinity;
+let lastSpectrum = -Infinity;
+
+/** 保持桌面端 /ws 协议，参数由现有控制工具逐项校验。 */
+export const wsCommand = async (text: string) => {
+  let op = "?";
+  try {
+    const msg = JSON.parse(text);
+    if (typeof msg?.op !== "string") throw new Error("unknown op");
+    op = msg.op;
+    const operations: Record<string, string> = {
+      play: "play",
+      pause: "pause",
+      stop: "stop",
+      prev: "previous_track",
+      next: "next_track",
+      seek: "seek",
+      setVolume: "set_volume",
+    };
+    if (op === "toggleLike") window.api.player.dispatch("toggleLike");
+    else {
+      if (!Object.hasOwn(operations, op)) throw new Error("unknown op");
+      const { runControlTool } = await import("./controlTools");
+      await runControlTool(operations[op], msg);
+    }
+    return { kind: "ack", op };
+  } catch (error) {
+    return {
+      kind: "error",
+      op,
+      error:
+        error instanceof SyntaxError
+          ? "invalid json"
+          : error instanceof Error
+            ? error.message
+            : "operation failed",
+    };
+  }
+};
+
+/** 无连接时不生成消息，限制进度和频谱跨进程推送频率。 */
+export const publishControlEvent = (type: string, data?: unknown): void => {
+  if (!wsClients || document.hidden) return;
+  const now = performance.now();
+  if (type === "position") {
+    if (now - lastPosition < 200) return;
+    lastPosition = now;
+  } else if (type === "fftData") {
+    if (now - lastSpectrum < 100) return;
+    lastSpectrum = now;
+  }
+  void invoke("control_broadcast", { event: JSON.stringify({ kind: "event", type, data }) }).catch(
+    (error) => console.warn("[control] 推送事件失败", error),
+  );
+};
+
 const receive = async ({
   id,
   kind,
@@ -53,10 +111,16 @@ const receive = async ({
   accept,
   protocol,
 }: ControlRequest): Promise<void> => {
+  if (kind === "wsClients") {
+    wsClients = Number(body) || 0;
+    return;
+  }
   let response: Response;
   try {
     if (document.hidden) throw new Error("请保持 SPlayer 在前台");
-    if (kind === "mcp") {
+    if (kind === "ws") {
+      response = Response.json(await wsCommand(body));
+    } else if (kind === "mcp") {
       const { handleMobileMcp } = await import("./mcpEndpoint");
       response = await handleMobileMcp(
         new Request("http://127.0.0.1/mcp", {
@@ -84,7 +148,7 @@ const receive = async ({
       };
       const route = path.replace(/^\/api(?=\/|$)/, "");
       if (route === "/info" && method === "GET")
-        response = Response.json({ name: "SPlayer Next", version: __APP_VERSION__, wsClients: 0 });
+        response = Response.json({ name: "SPlayer Next", version: __APP_VERSION__, wsClients });
       else {
         const operation = routes[route];
         if (!operation) {
@@ -134,11 +198,13 @@ const restart = async (kind: Kind): Promise<Status> => {
   const settings = store.get(kind === "mcp" ? "mcp" : "externalApi");
   let result = stopped();
   try {
+    if (kind === "external") wsClients = 0;
     await invoke("control_stop", { kind });
     if (settings.enabled && !document.hidden)
       result = await invoke<Status>("control_start", {
         kind,
         port: settings.port,
+        wsEnabled: !isAndroid && kind === "external" && store.get("externalApi.wsEnabled") === true,
         allowLan: settings.allowLan ?? false,
         key: key(kind),
       });

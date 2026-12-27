@@ -13,6 +13,7 @@ import type { PlaybackTransitionMode } from "@shared/types/automix";
 import type { TagEditRequest, TagWriteOutcome } from "@shared/types/tagEditor";
 import type { PersonalFmOptions } from "@shared/types/platform/netease";
 import { handleEvent } from "./events";
+import { isIOS } from "@/utils/config";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
@@ -836,7 +837,8 @@ export const getActiveDeviceId = (): string | null => {
  */
 export const applySavedVolumeForActiveDevice = async (): Promise<void> => {
   const settings = useSettingsStore();
-  if (!settings.player.rememberDeviceVolume) return;
+  // iOS 由系统管理各输出的音量，忽略从桌面导入的设备音量记忆。
+  if (isIOS || !settings.player.rememberDeviceVolume) return;
   const activeId = getActiveDeviceId();
   if (!activeId) return;
 
@@ -1603,7 +1605,7 @@ export const initPlayer = async (): Promise<void> => {
   // 刷新设备列表并恢复上次选择的输出设备
   await refreshDevices();
   await window.api.player.setPauseOnDeviceSwitch(settings.player.pauseOnDeviceSwitch);
-  if (settings.player.outputDevice) {
+  if (!isIOS && settings.player.outputDevice) {
     // 1.0.0 及更早版本存的是显示名，就地换成稳定 ID；设备当前不在线时保留原值等下次启动
     const legacy = useStatusStore().outputDevices.find(
       (device) => device.name === settings.player.outputDevice,

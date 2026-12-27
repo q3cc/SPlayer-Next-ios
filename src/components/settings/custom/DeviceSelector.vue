@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AirPlayControl from "@/components/player/AirPlayControl.vue";
+import { isIOS } from "@/utils/config";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
 import { refreshDevices, switchDevice } from "@/core/player";
@@ -30,12 +32,22 @@ const onChange = (value: string | number | boolean) => {
 };
 
 onMounted(() => {
-  if (status.outputDevices.length === 0) refreshDevices();
+  if (isIOS || status.outputDevices.length === 0) void refreshDevices();
 });
 </script>
 
 <template>
+  <div v-if="isIOS" class="flex min-w-0 items-center gap-1">
+    <span class="max-w-36 truncate text-sm text-on-surface-variant">
+      {{
+        status.outputDevices.map((port) => port.name).join(" · ") ||
+        t("settings.outputDevice.default")
+      }}
+    </span>
+    <AirPlayControl />
+  </div>
   <SSelect
+    v-else
     :model-value="current"
     :options="options"
     :placeholder="t('settings.outputDevice.default')"

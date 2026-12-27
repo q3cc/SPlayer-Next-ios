@@ -1,3 +1,4 @@
+import { isIOS } from "@/utils/config";
 import type { SettingCategory } from "@/types/settings-schema";
 import { defaultSystemConfig } from "@shared/defaults/settings";
 import { useLibraryStore } from "@/stores/library";
@@ -23,6 +24,16 @@ const localCacheCategory: SettingCategory = {
           componentProps: { showTrigger: true },
         },
         { key: "folderVisibility", type: "custom", component: FolderVisibilityConfig },
+        {
+          key: "localArtistAvatars",
+          type: "switch",
+          visible: () => isIOS,
+          binding: { store: "settings", path: "system.library.artistAvatars" },
+          defaultValue: true,
+          action: (enabled) => {
+            if (enabled) void useLibraryStore().loadArtistAvatars();
+          },
+        },
         { key: "artistSeparators", type: "custom", component: ArtistSeparatorsConfig },
         {
           key: "shortAudioFilter",
@@ -48,12 +59,13 @@ const localCacheCategory: SettingCategory = {
       items: [
         {
           key: "enableSongCache",
+          descriptionKey: isIOS ? "settings.enableSongCache.iosDescription" : undefined,
           type: "switch",
           binding: { store: "settings", path: "system.cache.songCache.enabled" },
           defaultValue: false,
           confirm: {
             when: (next) => {
-              if (next !== false) return false;
+              if (isIOS || next !== false) return false;
               const player = useSettingsStore().player;
               return player.preloadNextTrack || player.transitionMode !== "none";
             },
@@ -62,7 +74,8 @@ const localCacheCategory: SettingCategory = {
             type: "warning",
           },
           action: (enabled) => {
-            if (enabled !== false) return;
+            // iOS 即使不缓存网络音频，仍可预读已下载和本地文件。
+            if (isIOS || enabled !== false) return;
             const player = useSettingsStore().player;
             player.preloadNextTrack = false;
             player.transitionMode = "none";

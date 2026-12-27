@@ -294,8 +294,11 @@ final class SiriService {
     let resolvedTrack = source["track"] as? [String: Any] ?? track
     guard token == generation, let url = source["url"] as? String else { throw SiriFailure("歌曲地址不可用") }
     let player = NativeAudioPlugin.shared
+    var segment: Range<Double>?
+    if let start = resolvedTrack["cueStartMs"] as? Double, let end = resolvedTrack["cueEndMs"] as? Double,
+       start >= 0, end > start { segment = (start / 1000)..<(end / 1000) }
     _ = try await withCheckedThrowingContinuation { continuation in
-      player.startSource(url, autoPlay: true, trackId: SiriQueue.key(resolvedTrack)) { result in continuation.resume(with: result) }
+      player.startSource(url, autoPlay: true, trackId: SiriQueue.key(resolvedTrack), segment: segment) { result in continuation.resume(with: result) }
     }
     guard token == generation else { throw SiriFailure("已被新的播放操作取消") }
     player.setSiriMetadata(resolvedTrack, enabled: preferences["mediaEnabled"] as? Bool ?? true)

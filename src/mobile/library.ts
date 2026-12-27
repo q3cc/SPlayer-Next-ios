@@ -12,11 +12,19 @@ import type {
 import type { Track } from "@shared/types/player";
 import { startFolderTrace } from "./folderTrace";
 import { isAndroid } from "./platform";
+import {
+  directoryGrants as restoreGrants,
+  usedOutsideLibrary,
+  cacheRoots,
+  nativePath,
+} from "./directories";
+import { expandCueSheets } from "./cue";
 import { readDownloadMedia } from "./downloadMedia";
 
 const TRACKS_STORAGE_KEY = "splayer.mobile.library";
 const DIRECTORIES_STORAGE_KEY = "splayer.mobile.scanDirs";
 const AUDIO_EXTENSIONS = new Set(["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "ape"]);
+if (!isAndroid) for (const extension of ["aif", "aiff", "alac"]) AUDIO_EXTENSIONS.add(extension);
 const AUDIO_FILTER_EXTENSIONS = [...AUDIO_EXTENSIONS];
 const listeners = new Set<(progress: ScanProgress) => void>();
 
@@ -38,13 +46,12 @@ type DirectoryGrant = { directory: string; path: string | null; error: string | 
 
 const restoreDirectoryGrants = async (): Promise<void> => {
   if (!isTauri() || isAndroid) return;
-  const response = await invoke<{ directories: DirectoryGrant[] }>(
-    "plugin:dialog|directory_access",
-    {
-      options: { directory: null },
-    },
+  const grants = (await restoreGrants(true)).filter(
+    (grant) =>
+      !usedOutsideLibrary(grant.directory) ||
+      scanDirs.includes(grant.directory) ||
+      (!!grant.path && scanDirs.includes(grant.path)),
   );
-  const grants = response.directories ?? [];
   directoryGrants = grants;
   const restored = grants.filter((grant) => grant.path).map((grant) => grant.path as string);
   const failed = grants.filter((grant) => grant.error);
@@ -73,7 +80,11 @@ const success = <T>(data?: T) => ({ success: true as const, data });
 const announce = (progress: ScanProgress): void =>
   listeners.forEach((listener) => listener(progress));
 
-const pathName = (path: string): string => decodeURIComponent(path.split("/").pop() ?? path);
+/** 系统文件地址需要解码；普通路径中的百分号是合法文件名字符。 */
+const pathName = (path: string): string => {
+  const name = path.split("/").pop() ?? path;
+  return path.startsWith("file:") ? decodeURIComponent(name) : name;
+};
 const withoutExtension = (name: string): string => name.replace(/\.[^.]+$/, "");
 const extensionOf = (path: string): string => path.split(".").pop()?.toLocaleLowerCase() ?? "";
 const idFor = (path: string): string => {
@@ -95,13 +106,16 @@ const childPath = async (parent: string, name: string): Promise<string> => {
 const listAudioFiles = async (
   root: string,
   trace: ReturnType<typeof startFolderTrace>,
+  signal?: AbortSignal,
 ): Promise<string[]> => {
   const files: string[] = [];
+  const ignored = await cacheRoots();
   const pending = [root];
   let visited = 0;
   while (pending.length) {
+    if (signal?.aborted) throw new DOMException("扫描已取消", "AbortError");
     const current = pending.pop();
-    if (!current) continue;
+    if (!current || ignored.has(nativePath(current).replace(/\/+$/, ""))) continue;
     const sampled = visited < 10 || visited % 100 === 0;
     if (sampled) trace.log("read-dir-begin", { index: visited });
     const entries = await readDir(current);
@@ -109,8 +123,14 @@ const listAudioFiles = async (
     visited++;
     for (const entry of entries) {
       const path = await childPath(current, entry.name);
+      if (entry.isSymlink) continue;
       if (entry.isDirectory) pending.push(path);
-      else if (entry.isFile && AUDIO_EXTENSIONS.has(extensionOf(entry.name))) files.push(path);
+      else if (
+        entry.isFile &&
+        (AUDIO_EXTENSIONS.has(extensionOf(entry.name)) ||
+          (!isAndroid && extensionOf(entry.name) === "cue"))
+      )
+        files.push(path);
     }
   }
   return files;
@@ -120,12 +140,25 @@ const trackFromFile = async (path: string): Promise<Track> => {
   const info = await stat(path);
   const downloaded = isTauri() ? await readDownloadMedia(path).catch(() => null) : null;
   const tags = isTauri()
-    ? await invoke<{ title?: string; artist?: string; album?: string; duration?: number }>(
-        "plugin:native-audio|read_metadata",
-        { source: path, autoPlay: false },
-      ).catch(() => ({}) as { title?: string; artist?: string; album?: string; duration?: number })
+    ? await invoke<{
+        title?: string;
+        artist?: string;
+        album?: string;
+        duration?: number;
+        coverPath?: string;
+      }>("plugin:native-audio|read_metadata", { source: path, autoPlay: false }).catch(
+        () =>
+          ({}) as {
+            title?: string;
+            artist?: string;
+            album?: string;
+            duration?: number;
+            coverPath?: string;
+          },
+      )
     : {};
   const fallbackTime = Date.now();
+  const artwork = tags.coverPath ?? downloaded?.coverPath;
   return {
     id: idFor(path),
     source: "local",
@@ -134,8 +167,8 @@ const trackFromFile = async (path: string): Promise<Track> => {
     artists: downloaded?.track.artists ?? [{ name: tags.artist || "Unknown Artist" }],
     album: downloaded?.track.album ?? (tags.album ? { name: tags.album } : undefined),
     duration: tags.duration || downloaded?.track.duration || 0,
-    cover: downloaded?.coverPath ? convertFileSrc(downloaded.coverPath) : undefined,
-    coverOriginal: downloaded?.coverPath ? convertFileSrc(downloaded.coverPath) : undefined,
+    cover: artwork ? convertFileSrc(artwork) : undefined,
+    coverOriginal: artwork ? convertFileSrc(artwork) : undefined,
     fileSize: info.size,
     mtime: info.mtime?.getTime() ?? fallbackTime,
     ctime: info.birthtime?.getTime() ?? fallbackTime,
@@ -147,16 +180,26 @@ const trackFromFile = async (path: string): Promise<Track> => {
  * @param directories - 系统文件选择器返回的目录
  * @returns 可直接交给公共曲库 store 的曲目
  */
-export const scanMobileDirectories = async (directories: readonly string[]): Promise<Track[]> => {
+export const scanMobileDirectories = async (
+  directories: readonly string[],
+  signal?: AbortSignal,
+): Promise<Track[]> => {
   const trace = startFolderTrace();
   trace.log("scan-begin", { directories: directories.length });
-  const paths = (await Promise.all(directories.map((dir) => listAudioFiles(dir, trace)))).flat();
+  const paths = [
+    ...new Set(
+      (await Promise.all(directories.map((dir) => listAudioFiles(dir, trace, signal)))).flat(),
+    ),
+  ];
+  const sheets: string[] = [];
   trace.log("enumerate-end", { audioFiles: paths.length });
   const next: Track[] = [];
   announce({ phase: "scanning", total: paths.length, scanned: 0 });
   for (const [index, path] of paths.entries()) {
     if (index < 10 || index % 100 === 0) trace.log("track-read-begin", { index });
-    next.push(await trackFromFile(path));
+    if (signal?.aborted) throw new DOMException("扫描已取消", "AbortError");
+    if (extensionOf(path) === "cue") sheets.push(path);
+    else next.push(await trackFromFile(path));
     if (index < 10 || index % 100 === 0) trace.log("track-read-end", { index });
     announce({
       phase: "scanning",
@@ -166,20 +209,23 @@ export const scanMobileDirectories = async (directories: readonly string[]): Pro
     });
   }
   trace.log("scan-end", { tracks: next.length });
-  return next;
+  return sheets.length ? expandCueSheets(sheets, next, idFor, signal) : next;
 };
 
-const scanDirectories = async (): Promise<void> => {
+let scanController: AbortController | undefined;
+const scanDirectories = async (signal: AbortSignal): Promise<void> => {
   if (isTauri()) {
     await ensureDirectoryGrants();
     const failed = directoryGrants.find((grant) => grant.error);
     if (failed) throw new Error(failed.error!);
   }
-  const scanned = await scanMobileDirectories(scanDirs);
+  const scanned = await scanMobileDirectories(scanDirs, signal);
+  if (signal.aborted) throw new DOMException("扫描已取消", "AbortError");
   const scannedDirectories = scanDirs;
   const imported = tracks.filter(
     (track) =>
-      !track.path || !scannedDirectories.some((directory) => isWithin(track.path!, directory)),
+      !track.path ||
+      !scannedDirectories.some((directory) => isWithin(track.cuePath ?? track.path!, directory)),
   );
   tracks = [...imported, ...scanned];
   persist();
@@ -202,7 +248,7 @@ export const resolveMobileAudioSource = (source: string): string => {
 export const getMobileTrack = (id: string): Track | undefined =>
   tracks.find((track) => track.id === id);
 
-const importFiles = (paths: string[]): number => {
+const importFiles = async (paths: string[]): Promise<number> => {
   const known = new Set(tracks.map((track) => track.path));
   const now = Date.now();
   const additions = paths
@@ -222,6 +268,11 @@ const importFiles = (paths: string[]): number => {
       ctime: now,
     }));
   if (!additions.length) return 0;
+  if (!isAndroid && isTauri()) {
+    for (const [index, track] of additions.entries()) {
+      additions[index] = await trackFromFile(track.path!).catch(() => track);
+    }
+  }
   tracks = [...tracks, ...additions];
   persist();
   return additions.length;
@@ -231,7 +282,23 @@ export const mobileLibrary: LibraryApi = {
   scan: async () => {
     const trace = startFolderTrace();
     try {
-      await scanDirectories();
+      if (scanController) return { success: false, error: "已有扫描正在进行" };
+      const controller = new AbortController();
+      scanController = controller;
+      try {
+        await scanDirectories(controller.signal);
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+        announce({
+          phase: "done",
+          total: tracks.length,
+          scanned: tracks.length,
+          hasChanges: false,
+        });
+        return { success: false, error: "canceled" };
+      } finally {
+        scanController = undefined;
+      }
       trace.log("scan-persisted");
       return success();
     } catch (error) {
@@ -241,7 +308,10 @@ export const mobileLibrary: LibraryApi = {
       return { success: false, error: message };
     }
   },
-  cancelScan: async () => success(),
+  cancelScan: async () => {
+    scanController?.abort();
+    return success();
+  },
   getTracks: async () => success(tracks),
   quickSearch: async (keyword) => {
     const query = keyword.trim().toLocaleLowerCase();
@@ -269,7 +339,7 @@ export const mobileLibrary: LibraryApi = {
       folders.set(directory, root);
     }
     for (const track of tracks) {
-      const file = track.path;
+      const file = track.cuePath ?? track.path;
       if (!file) continue;
       const directory = scanDirs.find((dir) => isWithin(file, dir));
       if (!directory) continue;
@@ -339,7 +409,7 @@ export const mobileLibrary: LibraryApi = {
     success(tracks.length ? tracks[Math.floor(Math.random() * tracks.length)] : null),
   getRandomTracks: async (limit) =>
     success([...tracks].sort(() => Math.random() - 0.5).slice(0, limit)),
-  isScanning: async () => success(false),
+  isScanning: async () => success(Boolean(scanController)),
   addTracksFromFiles: async () => {
     if (addingDirectory) return { success: false, error: "文件选择或导入正在进行中" };
     addingDirectory = true;
@@ -352,7 +422,7 @@ export const mobileLibrary: LibraryApi = {
       });
       const paths = selected == null ? [] : Array.isArray(selected) ? selected : [selected];
       if (!paths.length) return { success: false, error: "canceled" };
-      const added = importFiles(paths);
+      const added = await importFiles(paths);
       announce({ phase: "done", total: added, scanned: added });
       return success(added);
     } catch (error) {
@@ -419,13 +489,20 @@ export const mobileLibrary: LibraryApi = {
   removeScanDir: async (directory) => {
     if (isTauri() && !isAndroid) {
       await ensureDirectoryGrants();
-      await invoke("plugin:dialog|directory_access", { options: { directory } });
+      const original =
+        directoryGrants.find((grant) => grant.path === directory)?.directory ?? directory;
+      if (!usedOutsideLibrary(original)) {
+        await invoke("plugin:dialog|directory_access", { options: { directory } });
+        await restoreGrants(true);
+      }
       directoryGrants = directoryGrants.filter(
         (grant) => grant.directory !== directory && grant.path !== directory,
       );
     }
     scanDirs = scanDirs.filter((item) => item !== directory);
-    tracks = tracks.filter((track) => !track.path || !isWithin(track.path, directory));
+    tracks = tracks.filter(
+      (track) => !track.path || !isWithin(track.cuePath ?? track.path, directory),
+    );
     persist();
     return success();
   },
@@ -434,26 +511,42 @@ export const mobileLibrary: LibraryApi = {
     return success(scanDirs);
   },
   deleteTracks: async (paths) => {
-    let deleted = 0;
+    const deletedPaths = new Set<string>();
     for (const path of paths) {
+      if (path.startsWith("cue://")) continue;
       try {
         await remove(path);
-        deleted += 1;
+        deletedPaths.add(path);
       } catch {}
     }
-    const deletedPaths = new Set(paths);
+    const deleted = deletedPaths.size;
     tracks = tracks.filter((track) => !track.path || !deletedPaths.has(track.path));
     persist();
     return success({ deleted, failed: paths.length - deleted });
   },
-  readTags: async () => ({ success: false, error: "tag editing is not available on mobile" }),
-  writeTags: async () => ({ success: false, error: "tag editing is not available on mobile" }),
-  pickCoverImage: async () => ({
-    success: false,
-    error: "cover picking is not available on mobile",
-  }),
-  fetchArtistAvatar: async () => success(null),
-  prefetchArtistAvatars: async () => success({}),
+  readTags: async (path) =>
+    isAndroid
+      ? { success: false, error: "Android 暂不支持编辑标签" }
+      : (await import("./audioTags")).readTags(path),
+  writeTags: async (edits) => {
+    if (isAndroid) return { success: false, error: "Android 暂不支持编辑标签" };
+    const { editLocalTracks } = await import("./audioTags");
+    const results = await editLocalTracks(edits, tracks);
+    for (const result of results) {
+      const index = tracks.findIndex((item) => item.path === result.path);
+      if (result.track && index >= 0) tracks[index] = result.track;
+    }
+    if (results.some((item) => item.success)) persist();
+    return success(results);
+  },
+  pickCoverImage: async () =>
+    isAndroid
+      ? { success: false, error: "Android 暂不支持编辑标签" }
+      : (await import("./audioTags")).pickCoverImage(),
+  fetchArtistAvatar: async (name) =>
+    success(isAndroid ? null : await (await import("./artistAvatar")).artistAvatar(name)),
+  prefetchArtistAvatars: async (names) =>
+    success(isAndroid ? {} : await (await import("./artistAvatar")).prefetchAvatars(names)),
   onScanProgress: (callback) => {
     listeners.add(callback);
     return () => listeners.delete(callback);

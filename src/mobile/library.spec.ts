@@ -38,7 +38,19 @@ describe("移动端系统目录选择", () => {
       filters: [
         {
           name: "Audio",
-          extensions: ["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "ape"],
+          extensions: [
+            "mp3",
+            "m4a",
+            "aac",
+            "wav",
+            "flac",
+            "ogg",
+            "opus",
+            "ape",
+            "aif",
+            "aiff",
+            "alac",
+          ],
         },
       ],
     });

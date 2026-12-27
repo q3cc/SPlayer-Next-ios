@@ -1,6 +1,8 @@
 import AVFoundation
+import AudioToolbox
 import AudioStreaming
 import DirectoryAccess
+import CryptoKit
 import MediaPlayer
 import ImageIO
 import Tauri
@@ -11,6 +13,8 @@ private struct SourceRequest: Decodable {
   let source: String
   let autoPlay: Bool
   let trackId: String?
+  let cueStartMs: Double?
+  let cueEndMs: Double?
 }
 private struct LyricFileRequest: Decodable {
   let path: String
@@ -41,6 +45,7 @@ private struct ProcessingRequest: Decodable {
 }
 private struct VisibilityRequest: Decodable { let visible: Bool }
 private struct SiriRequest: Decodable { let request: String }
+private struct OutputRouteRequest: Decodable { let pauseOnSwitch: Bool? }
 private struct SystemVolumeRequest: Decodable {
   let show: Bool?
   let x: Double?
@@ -147,6 +152,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
   private var loadTimeout: DispatchWorkItem?
   private var autoPlay = true
   private var sourceURL: URL?
+  private var sourceSegment: Range<Double>?
   private var directoryLease: DirectoryLease?
   private(set) var currentTrackId: String?
   private var visible = false
@@ -159,6 +165,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
   private var artworkURL = ""
   private var mediaEnabled = true
   private var airPlayPlaybackPrepared = false
+  private var pauseOnOutputSwitch = UserDefaults.standard.bool(forKey: "splayer.pause-on-output-switch")
   private var metadataValue: MetadataRequest?
   private var lastPlaybackCheckpoint = Date.distantPast
   private lazy var volumeView = MPVolumeView(frame: CGRect(x: 16, y: 10, width: 208, height: 32))
@@ -189,6 +196,38 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
       do { invoke.resolve(["visible": try self.airPlayRoutes.update(request, in: webview)]) }
       catch { invoke.reject(error.localizedDescription) }
     }
+  }
+
+  /// 只返回系统当前的音频输出，可用设备列表由系统路由选择器维护。
+  @objc func outputRoute(_ invoke: Invoke) throws {
+    let request = try invoke.parseArgs(OutputRouteRequest.self)
+    DispatchQueue.main.async {
+      if let enabled = request.pauseOnSwitch {
+        self.pauseOnOutputSwitch = enabled
+        UserDefaults.standard.set(enabled, forKey: "splayer.pause-on-output-switch")
+      }
+      let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+      let devices = outputs.enumerated().map { index, port -> JSObject in
+        ["id": port.uid, "name": port.portName, "isDefault": index == 0]
+      }
+      invoke.resolve(["devices": devices])
+    }
+  }
+
+  /// 拔出耳机时始终暂停，其他路由仅在用户开启选项且实际输出变化时暂停。
+  private func handleOutputChange(_ notification: Notification) {
+    let previous = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+    let disconnected = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ==
+      AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+    let changed = previous.map { !$0.outputs.isEmpty && Set($0.outputs.map(\.uid)) != Set(outputs.map(\.uid)) } ?? false
+    if disconnected || (pauseOnOutputSwitch && changed) {
+      resumeAfterInterruption = false
+      player?.pause()
+    }
+    var payload: JSObject = ["defaultDevice": NSNull()]
+    if let first = outputs.first { payload["defaultDevice"] = first.uid }
+    trigger("deviceChanged", data: payload)
   }
 
   private func reportAirPlaySession(_ phase: String) {
@@ -325,6 +364,59 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
     }
   }
 
+  /// 仅返回字体家族名称，让界面直接使用当前系统已安装的字体。
+  @objc func listFonts(_ invoke: Invoke) {
+    DispatchQueue.main.async {
+      invoke.resolve(["families": UIFont.familyNames.sorted { $0.localizedStandardCompare($1) == .orderedAscending }])
+    }
+  }
+
+  /// 限制封面解码尺寸，缩略图放入可清理的缓存，不将整张原图塞入曲库或 IPC。
+  private static func cacheArtwork(_ data: Data) -> String? {
+    guard !data.isEmpty, data.count <= 16 * 1024 * 1024,
+          let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+          let bundle = Bundle.main.bundleIdentifier else { return nil }
+    let folder = caches.appendingPathComponent(bundle).appendingPathComponent("embedded-art")
+    let id = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    let url = folder.appendingPathComponent(id + ".jpg")
+    if FileManager.default.fileExists(atPath: url.path) { return url.path }
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 600
+          ] as CFDictionary),
+          let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.87) else { return nil }
+    do {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try jpeg.write(to: url, options: .atomic)
+      return url.path
+    } catch { return nil }
+  }
+
+  /// AVURLAsset 对 FLAC 往往只返回时长，改用系统 AudioFile 读取评论字段及原始图片块。
+  private static func supplementFLAC(_ url: URL, metadata: inout JSObject) {
+    var file: AudioFileID?
+    guard AudioFileOpenURL(url as CFURL, .readPermission, 0, &file) == noErr, let file else { return }
+    defer { AudioFileClose(file) }
+    var info: Unmanaged<CFDictionary>?
+    var length = UInt32(MemoryLayout<CFDictionary?>.size)
+    if AudioFileGetProperty(file, kAudioFilePropertyInfoDictionary, &length, &info) == noErr,
+       let fields = info?.takeRetainedValue() as? [String: Any] {
+      for key in ["title", "artist", "album"] where metadata[key] == nil {
+        if let text = fields[key] as? String, !text.isEmpty { metadata[key] = text }
+      }
+    }
+    guard metadata["coverPath"] == nil else { return }
+    var artwork: Unmanaged<CFData>?
+    length = UInt32(MemoryLayout<CFData?>.size)
+    if AudioFileGetProperty(file, kAudioFilePropertyAlbumArtwork, &length, &artwork) == noErr,
+       let bytes = artwork?.takeRetainedValue(), let path = cacheArtwork(bytes as Data) {
+      metadata["coverPath"] = path
+    }
+  }
+
+  /// 在目录授权有效期间读取曲库和播放页共用的标签、封面、歌词及文件时长。
   @objc func readMetadata(_ invoke: Invoke) throws {
     let request = try invoke.parseArgs(SourceRequest.self)
     guard let url = request.source.hasPrefix("/") ? URL(fileURLWithPath: request.source) : URL(string: request.source), url.isFileURL else {
@@ -339,10 +431,16 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
           withExtendedLifetime(lease) {}
         }
         let asset = AVURLAsset(url: resolved)
-        let items = try await asset.load(.commonMetadata)
+        let items = (try? await asset.load(.commonMetadata)) ?? []
         var value: JSObject = [:]
         var embeddedLyric: String?
         for item in items {
+          if item.commonKey == .commonKeyArtwork {
+            if let bytes = try? await item.load(.dataValue), let path = Self.cacheArtwork(bytes) {
+              value["coverPath"] = path
+            }
+            continue
+          }
           if let text = try? await item.load(.stringValue) {
             switch item.commonKey {
             case .commonKeyTitle: value["title"] = text
@@ -356,6 +454,10 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
             }
           }
         }
+        if resolved.pathExtension.lowercased() == "flac" {
+          Self.supplementFLAC(resolved, metadata: &value)
+        }
+        if embeddedLyric == nil { embeddedLyric = try? await asset.load(.lyrics) }
         if let embeddedLyric { value["embeddedLyric"] = embeddedLyric }
         value["externalLyrics"] = Self.externalLyrics(for: resolved)
         if let duration = try? await asset.load(.duration), duration.seconds.isFinite {
@@ -422,7 +524,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
   @objc func gapless(_ invoke: Invoke) throws {
     let request = try invoke.parseArgs(GaplessRequest.self)
     DispatchQueue.main.async {
-      self.gaplessPlayback.handle(request, player: self.player, invoke: invoke)
+      self.gaplessPlayback.handle(request, player: self.player, current: self.sourceURL, segment: self.sourceSegment, invoke: invoke)
     }
   }
 
@@ -435,7 +537,13 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
   /** 创建单个流式播放器，切歌后释放旧解码器与网络连接。 */
   @objc func load(_ invoke: Invoke) throws {
     let request = try invoke.parseArgs(SourceRequest.self)
-    startSource(request.source, autoPlay: request.autoPlay, trackId: request.trackId) { result in
+    var segment: Range<Double>?
+    if request.cueStartMs != nil || request.cueEndMs != nil {
+      guard let start = request.cueStartMs, let end = request.cueEndMs,
+            start.isFinite, end.isFinite, start >= 0, end > start else { invoke.reject("无效的 CUE 区间"); return }
+      segment = (start / 1000)..<(end / 1000)
+    }
+    startSource(request.source, autoPlay: request.autoPlay, trackId: request.trackId, segment: segment) { result in
       switch result {
       case .success(let value): invoke.resolve(value)
       case .failure(let error): invoke.reject(error.localizedDescription)
@@ -444,7 +552,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
   }
 
   /// 普通换曲或 Siri 播放时清除上一代未提交的预读和分离结果
-  func startSource(_ source: String, autoPlay: Bool, trackId: String?, completion: @escaping (Result<JSObject, Error>) -> Void) {
+  func startSource(_ source: String, autoPlay: Bool, trackId: String?, segment: Range<Double>? = nil, completion: @escaping (Result<JSObject, Error>) -> Void) {
     let invoke = PlaybackCompletion(callback: completion)
     DispatchQueue.main.async {
       self.installControls()
@@ -477,6 +585,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         player.attach(nodes: [self.audioEffects.equalizer, self.audioEffects.timePitch, self.normalizationNode])
         self.player = player
         self.sourceURL = resolved
+        self.sourceSegment = segment
         self.directoryLease = lease
         self.currentTrackId = trackId
         self.autoPlay = autoPlay
@@ -486,7 +595,8 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         if !autoPlay || self.processing.fadeDuration > 0 { player.volume = 0 }
         self.pendingLoad = invoke
         player.delegate = self
-        player.play(url: resolved)
+        if let segment { player.play(url: resolved, segment: segment) }
+        else { player.play(url: resolved) }
         self.vocals.attach(player, changed: false)
         let timeout = DispatchWorkItem { [weak self, weak player] in
           guard let self = self, self.player === player, let pending = self.pendingLoad else { return }
@@ -498,6 +608,12 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: timeout)
       } catch { invoke.reject(error.localizedDescription) }
     }
+  }
+
+  /// 锁屏和应用内重播都保留当前分轨的起止点。
+  private func replay(_ player: AudioPlayer, url: URL) {
+    if let sourceSegment { player.play(url: url, segment: sourceSegment) }
+    else { player.play(url: url) }
   }
 
   private func applyEffects() {
@@ -549,7 +665,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         catch { throw error }
         self.autoPlay = true
         if player.state == .stopped, let url = self.sourceURL {
-          player.play(url: url)
+          self.replay(player, url: url)
           self.vocals.attach(player, changed: false)
         }
         else {
@@ -748,7 +864,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
             catch { self.trigger("error", data: ["message": error.localizedDescription]); return }
             self.autoPlay = true
             if player.state == .stopped, let url = self.sourceURL {
-              player.play(url: url)
+              self.replay(player, url: url)
               self.vocals.attach(player, changed: false)
             } else {
               if player.state != .playing { player.volume = 0 }
@@ -802,9 +918,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
       }
     })
     observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
-      if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
-        self?.player?.pause()
-      }
+      self?.handleOutputChange(notification)
     })
     timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
       guard let self = self, self.player?.state == .playing else { return }
@@ -813,9 +927,10 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         self.updatePosition(onlyIfLyricsChanged: true)
       }
       if self.visible { self.trigger("position", data: self.snapshot()) }
+      if let player = self.player { self.gaplessPlayback.prepareStreamTail(player) }
       if !self.visible, let slot = self.gaplessPlayback.slot, slot.entry == nil, !slot.notified,
                 let player = self.player, player.duration > 0,
-                player.duration - player.progress <= 5.8 * Double(player.rate) {
+                player.duration - player.progress <= (slot.mix?.duration ?? (3.8 * Double(player.rate))) + 1.5 * Double(player.rate) {
         slot.notified = true
         self.trigger("transitionReady", data: ["id": slot.id, "position": player.progress * 1000])
       }
@@ -832,6 +947,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
   func audioPlayerDidStartPlaying(player: AudioPlayer, with entryId: AudioEntryId) {
     guard self.player === player, let slot = gaplessPlayback.take(entryId) else { return }
     sourceURL = slot.url
+    sourceSegment = slot.segment
     directoryLease = slot.lease
     currentTrackId = slot.trackId
     vocals.attach(player, changed: true)

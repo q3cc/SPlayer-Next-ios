@@ -1,5 +1,7 @@
 mod control_server;
 mod diagnostics;
+#[cfg(any(target_os = "ios", test))]
+mod media_tags;
 mod opencc;
 
 fn record_boot_stage(stage: &str) {
@@ -52,11 +54,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             report_boot_stage,
+            #[cfg(target_os = "ios")]
+            media_tags::mobile_audio_tags,
             opencc::convert_lyrics,
             control_server::control_start,
             control_server::control_stop,
             control_server::control_status,
             control_server::control_reply,
+            control_server::control_broadcast,
             diagnostics::append_diagnostic_log,
             diagnostics::set_diagnostic_logging,
             diagnostics::diagnostic_log_path,
