@@ -385,6 +385,15 @@ final class SiriService {
     }
   }
 
+  /// WebView 挂起时也将系统媒体队列对齐到已经播放的下一曲
+  func didContinue(trackId: String) {
+    guard enabled, queue.currentKey != trackId,
+          let track = queue.tracks.first(where: { SiriQueue.key($0) == trackId }) else { return }
+    queue.select(track)
+    checkpoint()
+    try? persistPlayback()
+  }
+
   func checkpoint() {
     let player = NativeAudioPlugin.shared
     let value = player.snapshot()

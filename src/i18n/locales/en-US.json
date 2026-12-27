@@ -1092,10 +1092,12 @@
       "error": "Installation failed"
     },
     "vocalSeparationEnabled": {
+      "iosDescription": "Adjust vocals and backing in the player. Original audio resumes temporarily if the device overheats or runs low on memory.",
       "label": "Enable vocal separation",
       "description": "Enable vocal separation features"
     },
     "vocalSeparationModel": {
+      "iosDescription": "Download the 28 MB model once. Separation runs on your device and works offline.",
       "label": "Vocal Separation Components",
       "description": "Download the model and runtime before first use. Removing them restores the original mix.",
       "hint": "Download the model and runtime for offline use.",
@@ -1136,6 +1138,10 @@
     "allowTrialPlay": {
       "label": "Allow Trial Playback",
       "description": "Play trial clips returned by the platform only when full sources and plugins are unavailable"
+    },
+    "gapless": {
+      "label": "Gapless playback",
+      "description": "Preload the next local, downloaded, or cached track for continuous playback. Online preloading uses extra data."
     },
     "preloadNextTrack": {
       "label": "Preload next track",

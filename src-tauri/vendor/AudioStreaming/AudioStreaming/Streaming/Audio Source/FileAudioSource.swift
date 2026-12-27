@@ -26,7 +26,7 @@ final class FileAudioSource: NSObject, CoreAudioStreamSource {
 
     private var seekOffset: Int
 
-    private let url: URL
+    let url: URL
     private let fileManager: FileManager
 
     private var readSize: Int

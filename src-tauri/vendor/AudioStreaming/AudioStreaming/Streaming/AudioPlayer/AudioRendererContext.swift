@@ -14,6 +14,8 @@ final class AudioRendererContext {
     let lock = UnfairLock()
 
     let bufferContext: BufferContext
+    var consumed = 0
+    var pcmProcessor: PCMProcessor?
 
     let audioBuffer: AudioBuffer
     let inOutAudioBufferList: UnsafeMutablePointer<AudioBufferList>
@@ -62,6 +64,7 @@ final class AudioRendererContext {
     /// Resets the `BufferContext`
     func resetBuffers() {
         lock.lock(); defer { lock.unlock() }
+        consumed += Int(bufferContext.frameUsedCount)
         bufferContext.frameStartIndex = 0
         bufferContext.frameUsedCount = 0
     }

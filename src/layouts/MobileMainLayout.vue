@@ -4,7 +4,7 @@ import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 import { useOrpheusProtocol } from "@/composables/useOrpheusProtocol";
 import { useExternalFileHandler } from "@/composables/useExternalFileHandler";
-import { isMobile } from "@/utils/config";
+import { isIOS, isMobile } from "@/utils/config";
 import PlayerSurface from "@/components/player/PlayerSurface.vue";
 
 const route = useRoute();
@@ -202,6 +202,7 @@ const playerBarInnerClass = computed(() => {
   <PlayerSurface />
   <!-- 全局设置 -->
   <SettingsDialog />
+  <VocalBalanceDialog v-if="isIOS && settings.system.system.vocalSeparationEnabled" />
   <!-- 更新弹窗 -->
   <MobileUpdateDialog />
   <!-- 评论弹窗 -->

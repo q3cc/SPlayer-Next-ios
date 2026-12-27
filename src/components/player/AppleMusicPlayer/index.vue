@@ -95,15 +95,22 @@ const menuItems = computed(() => [
     disabled: !media.parsedLyric.length,
   },
   { key: "am-equalizer", label: t("equalizer.title") },
+  {
+    key: "am-vocals",
+    label: t("settings.section.vocalBalance"),
+    show: isIOS && settings.system.system.vocalSeparationEnabled,
+  },
   { key: "am-speed", label: t("speed.title") },
   { key: "am-ab-loop", label: t("abLoop.title") },
   { key: "am-auto-close", label: t("autoClose.title") },
   { key: "am-fm", label: t("player.fm.modeTooltip"), show: status.fmMode },
 ]);
+/** 从播放页工具菜单打开对应面板 */
 const selectMenu = (key: string): void => {
   if (key === "am-favorite") favorite.toggle(track.value);
   else if (key === "am-desktop-lyric") void window.api.window.toggleDesktopLyric().catch(() => {});
   else if (key === "am-copy-lyrics") copyLyricsOpen.value = true;
+  else if (key === "am-vocals") status.vocalBalanceOpen = true;
   else if (key === "am-equalizer") equalizerOpen.value = true;
   else if (key === "am-speed") speedOpen.value = true;
   else if (key === "am-ab-loop") abLoopOpen.value = true;

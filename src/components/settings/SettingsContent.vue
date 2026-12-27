@@ -3,9 +3,9 @@ import { settingsSchema } from "@/settings/schema";
 import { useSettingsDialog } from "@/settings/useSettingsDialog";
 import { useSettingsStore } from "@/stores/settings";
 import { openExternal } from "@/utils/url";
-import { REPO_URL, REPO_NAME, APP_VERSION, IS_APPX } from "@/utils/config";
+import { REPO_URL, REPO_NAME, APP_VERSION, IS_APPX, isIOS } from "@/utils/config";
 
-const { initialCategory, initialHighlight, initialParentKeys, rememberCategory } =
+const { initialCategory, initialHighlight, initialParentKeys, initialDetail, rememberCategory } =
   useSettingsDialog();
 
 // 同步后端配置
@@ -13,6 +13,7 @@ useSettingsStore().syncSystem();
 const { t } = useI18n();
 
 const activeId = ref(initialCategory.value);
+const showDetail = ref(initialDetail.value);
 const highlightKey = ref(initialHighlight.value);
 const scrollRef = ref<HTMLElement>();
 const isSearchActive = ref(false);
@@ -30,7 +31,9 @@ const sectionStartIndices = computed(() => {
   return indices;
 });
 
+/** 窄屏在分类和设置项之间切换，宽屏保持左右分栏 */
 const onCategorySelect = (id: string) => {
+  showDetail.value = true;
   activeId.value = id;
   highlightKey.value = undefined;
   rememberCategory(id);
@@ -44,13 +47,14 @@ const onCategorySelect = (id: string) => {
  * @param parentKeys - 从外到内的父项键名
  */
 const onSearchSelect = (categoryId: string, itemKey: string, parentKeys: string[] = []) => {
+  showDetail.value = true;
   highlightKey.value = itemKey;
   if (activeId.value !== categoryId) {
     activeId.value = categoryId;
   }
   nextTick(() => {
     setTimeout(() => {
-      const el = [itemKey, ...parentKeys.toReversed()]
+      const el = [itemKey, ...[...parentKeys].reverse()]
         .map((key) => document.getElementById(`setting-${key}`))
         .find((element) => element !== null);
       if (el) highlightKey.value = el.id.slice("setting-".length);
@@ -70,7 +74,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full overflow-hidden">
+  <div
+    class="flex h-full overflow-hidden"
+    :class="{ 'ios-settings': isIOS, 'show-detail': showDetail }"
+  >
     <!-- 左侧 -->
     <div class="settings-sidebar w-70 shrink-0 flex flex-col bg-surface-panel p-5">
       <h2 class="text-2xl font-bold mb-1 px-1">{{ t("settings.title") }}</h2>
@@ -109,31 +116,71 @@ onMounted(() => {
     </div>
 
     <!-- 右侧 -->
-    <div
-      ref="scrollRef"
-      class="settings-scroll flex-1 min-w-0 overflow-y-auto bg-surface py-6 px-8"
-    >
-      <div v-if="activeCategory" :key="activeCategory.id" class="animate-fade-in">
-        <component
-          :is="activeCategory.component"
-          v-if="activeCategory.component"
-          :highlight-key="highlightKey"
-        />
-        <template v-else>
-          <SettingsSection
-            v-for="(sec, si) in activeCategory.sections"
-            :key="sec.id"
-            :section="sec"
+    <div class="settings-detail flex flex-1 min-w-0 flex-col bg-surface">
+      <div v-if="isIOS" class="settings-detail-header shrink-0 items-center gap-1 pl-1 pr-12 py-1">
+        <SButton
+          :aria-label="t('common.back')"
+          variant="ghost"
+          circle
+          :size="44"
+          @click="showDetail = false"
+        >
+          <template #icon><IconLucideChevronLeft /></template>
+        </SButton>
+        <h2 class="text-lg font-semibold truncate">{{ t(`settings.group.${activeId}`) }}</h2>
+      </div>
+      <div ref="scrollRef" class="settings-scroll flex-1 min-h-0 min-w-0 overflow-y-auto py-6 px-8">
+        <div v-if="activeCategory" :key="activeCategory.id" class="animate-fade-in">
+          <component
+            :is="activeCategory.component"
+            v-if="activeCategory.component"
             :highlight-key="highlightKey"
-            :start-index="sectionStartIndices[si] ?? 0"
           />
-        </template>
+          <template v-else>
+            <SettingsSection
+              v-for="(sec, si) in activeCategory.sections"
+              :key="sec.id"
+              :section="sec"
+              :highlight-key="highlightKey"
+              :start-index="sectionStartIndices[si] ?? 0"
+            />
+          </template>
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.ios-settings {
+  container: settings / inline-size;
+}
+
+.ios-settings .settings-scroll {
+  container: settings-items / inline-size;
+}
+
+.settings-detail-header {
+  display: none;
+}
+
+/* 以弹窗实际宽度适配手机、分屏和平板浮窗 */
+@container settings (max-width: 610px) {
+  .settings-sidebar {
+    width: 100% !important;
+  }
+  .show-detail .settings-sidebar,
+  .ios-settings:not(.show-detail) .settings-detail {
+    display: none;
+  }
+  .settings-detail-header {
+    display: flex;
+  }
+  .ios-settings .settings-scroll {
+    padding: 0.5rem 0.875rem 1rem;
+  }
+}
+
 @media (min-width: 640px) and (max-width: 900px) {
   html.mobile .settings-sidebar {
     width: 12rem;

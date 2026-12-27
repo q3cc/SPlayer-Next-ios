@@ -26,7 +26,7 @@ const onOpenAutoFocus = (event: Event): void => {
   <SDialog
     v-model:open="open"
     width="min(1024px, calc(100vw - 40px))"
-    height="75vh"
+    :height="isIOS ? 'min(86dvh, 860px)' : '75vh'"
     destroy-on-close
     @open-auto-focus="onOpenAutoFocus"
   >

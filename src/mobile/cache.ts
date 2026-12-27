@@ -3,7 +3,7 @@ import localforage from "localforage";
 import type { TrackSource } from "@shared/types/player";
 import { isTauri } from "@tauri-apps/api/core";
 import { appCacheDir, join } from "@tauri-apps/api/path";
-import { exists, mkdir, remove, writeFile } from "@tauri-apps/plugin-fs";
+import { exists, mkdir, remove, rename, writeFile } from "@tauri-apps/plugin-fs";
 import { fetchWithProxy } from "./shims/proxy";
 import { store } from "./shims/store";
 
@@ -85,19 +85,75 @@ const removeNativeSong = async (value: SongMeta | null | undefined): Promise<voi
   if (value?.filePath) await remove(value.filePath).catch(() => undefined);
 };
 
+let pendingPreload: { id: string; key: string; controller: AbortController } | undefined;
+
+/** 取消预读只终止对应的网络请求，正在播放的曲目不受影响 */
+export const cancelMobilePreload = (id: string): void => {
+  if (pendingPreload?.id === id) pendingPreload.controller.abort();
+};
+
+/** 兼容未提供 throwIfAborted 的旧版 WebKit */
+const checkPreload = (signal?: AbortSignal): void => {
+  if (signal?.aborted) throw new DOMException("预读已取消", "AbortError");
+};
+
+/** 分块将音频流落盘，整首写完前不让播放器读到半成品 */
 const writeNativeSong = async (
   key: string,
   url: string,
   response: Response,
   value: SongMeta | null,
+  signal?: AbortSignal,
 ): Promise<{ path: string; size: number }> => {
-  const data = new Uint8Array(await response.arrayBuffer());
   const directory = await nativeSongDirectory();
-  const extension = nativeAudioExtension(url, response.headers.get("content-type"), data);
-  const path = await join(directory, `${keyFingerprint(key)}.${extension}`);
-  if (value?.filePath && value.filePath !== path) await removeNativeSong(value);
-  await writeFile(path, data);
-  return { path, size: data.byteLength };
+  const temporary = await join(directory, crypto.randomUUID() + ".part");
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("歌曲缓存缺少数据流");
+  const block = new Uint8Array(256 * 1024);
+  const header = new Uint8Array(12);
+  let used = 0;
+  let size = 0;
+  try {
+    while (true) {
+      checkPreload(signal);
+      const { done, value: bytes } = await reader.read();
+      if (done) break;
+      let offset = 0;
+      while (offset < bytes.byteLength) {
+        const count = Math.min(block.length - used, bytes.byteLength - offset);
+        block.set(bytes.subarray(offset, offset + count), used);
+        used += count;
+        offset += count;
+        if (used === block.length) {
+          if (!size) header.set(block.subarray(0, header.length));
+          await writeFile(temporary, block, { append: size > 0 });
+          size += used;
+          used = 0;
+          checkPreload(signal);
+        }
+      }
+    }
+    if (used) {
+      if (!size) header.set(block.subarray(0, Math.min(used, header.length)));
+      await writeFile(temporary, block.subarray(0, used), { append: size > 0 });
+      size += used;
+    }
+    const expected = Number(response.headers.get("content-length"));
+    if (!size || (expected > 0 && !response.headers.get("content-encoding") && expected !== size))
+      throw new Error("歌曲缓存数据不完整");
+    const extension = nativeAudioExtension(url, response.headers.get("content-type"), header);
+    const path = await join(directory, `${keyFingerprint(key)}.${extension}`);
+    checkPreload(signal);
+    await rename(temporary, path);
+    if (value?.filePath && value.filePath !== path) await removeNativeSong(value);
+    return { path, size };
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    await remove(temporary).catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
 };
 
 const songLimit = (): number => {
@@ -218,34 +274,50 @@ export const mobileCache = {
       if (value) await songMeta.setItem(key, { ...value, lastUsedAt: Date.now() });
       return URL.createObjectURL(await response.blob());
     },
-    fetch: async (key: string, source: TrackSource, streamUrl: string) => {
+    /** 在线预载使用单独的取消句柄，新一代不再保留上一首的网络流 */
+    fetch: async (key: string, source: TrackSource, streamUrl: string, preloadId?: string) => {
       if (!store.get("cache.songCache.enabled")) return null;
-      const response = await fetchWithProxy(streamUrl);
-      if (!response.ok || !response.body) return null;
-      const storage = cacheStorage();
-      if (!storage && !isTauri()) return null;
-      const cache = storage && !isTauri() ? await storage.open(SONG_CACHE_NAME) : null;
-      const value = await songMeta.getItem<SongMeta>(key);
-      const nativeResponse = isTauri() ? response : null;
-      const size = Number(response.headers.get("content-length")) || 0;
-      let filePath = value?.filePath;
-      let nativeSize = 0;
-      if (cache) await cache.put(cacheRequest(key), response.clone());
-      if (nativeResponse) {
-        const native = await writeNativeSong(key, streamUrl, nativeResponse, value);
-        filePath = native.path;
-        nativeSize = native.size;
+      const pending = preloadId
+        ? { id: preloadId, key, controller: new AbortController() }
+        : undefined;
+      if (pending) {
+        pendingPreload?.controller.abort();
+        pendingPreload = pending;
       }
-      await songMeta.setItem(key, {
-        key,
-        source,
-        size: size || nativeSize,
-        lastUsedAt: Date.now(),
-        ...(filePath ? { filePath } : {}),
-      });
-      await evictSongs();
-      return mobileCache.song.lookup(key);
+      const signal = pending?.controller.signal;
+      try {
+        const response = await fetchWithProxy(streamUrl, { signal });
+        if (!response.ok || !response.body) {
+          await response.body?.cancel();
+          return null;
+        }
+        const storage = cacheStorage();
+        if (!storage && !isTauri()) return null;
+        const value = await songMeta.getItem<SongMeta>(key);
+        const native = isTauri()
+          ? await writeNativeSong(key, streamUrl, response, value, signal)
+          : null;
+        if (!native && storage)
+          await (await storage.open(SONG_CACHE_NAME)).put(cacheRequest(key), response);
+        await songMeta.setItem(key, {
+          key,
+          source,
+          size: native?.size ?? (Number(response.headers.get("content-length")) || 0),
+          lastUsedAt: Date.now(),
+          ...(native ? { filePath: native.path } : {}),
+        });
+        await evictSongs();
+        return await mobileCache.song.lookup(key);
+      } catch (error) {
+        if (signal?.aborted) return null;
+        throw error;
+      } finally {
+        if (pendingPreload === pending) pendingPreload = undefined;
+      }
     },
-    cancel: async () => undefined,
+    /** 只撤销同一缓存键的预读 */
+    cancel: async (key: string) => {
+      if (pendingPreload?.key === key) pendingPreload.controller.abort();
+    },
   },
 };

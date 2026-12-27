@@ -60,6 +60,10 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
   let systemRecognition = SystemRecognition()
   static let shared = NativeAudioPlugin()
   private var player: AudioPlayer?
+  private let gaplessPlayback = GaplessPlayback()
+  private lazy var vocals = VocalBalance { [weak self] state in
+    self?.trigger("vocalBalanceState", data: state)
+  }
   private var audioEffects = AudioEffects()
   private var analysis = AudioAnalysis()
   private var normalizationNode = AVAudioUnitEQ(numberOfBands: 0)
@@ -414,6 +418,20 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
     player?.stop()
   }
 
+  /// 预检下一曲、提交接续或撤销预读
+  @objc func gapless(_ invoke: Invoke) throws {
+    let request = try invoke.parseArgs(GaplessRequest.self)
+    DispatchQueue.main.async {
+      self.gaplessPlayback.handle(request, player: self.player, invoke: invoke)
+    }
+  }
+
+  /// 在主线程同步模型下载与人声偏向，推理留在工作队列
+  @objc func vocalBalance(_ invoke: Invoke) throws {
+    let request = try invoke.parseArgs(VocalRequest.self)
+    DispatchQueue.main.async { self.vocals.handle(request, invoke: invoke) }
+  }
+
   /** 创建单个流式播放器，切歌后释放旧解码器与网络连接。 */
   @objc func load(_ invoke: Invoke) throws {
     let request = try invoke.parseArgs(SourceRequest.self)
@@ -425,6 +443,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
     }
   }
 
+  /// 普通换曲或 Siri 播放时清除上一代未提交的预读和分离结果
   func startSource(_ source: String, autoPlay: Bool, trackId: String?, completion: @escaping (Result<JSObject, Error>) -> Void) {
     let invoke = PlaybackCompletion(callback: completion)
     DispatchQueue.main.async {
@@ -439,6 +458,8 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
       self.fadeTimer?.invalidate(); self.fadeTimer = nil
       self.analysisTimer?.invalidate(); self.analysisTimer = nil
       if self.analysisTapInstalled { self.audioEffects.timePitch.removeTap(onBus: 0); self.analysisTapInstalled = false }
+      self.gaplessPlayback.cancel(self.player, replacing: true)
+      self.vocals.attach(nil, changed: self.player != nil)
       self.player?.delegate = nil
       self.player?.stop()
       self.player = nil
@@ -448,7 +469,8 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
         try session.setActive(true)
-        let player = AudioPlayer()
+        let config = AudioPlayerConfiguration(flushQueueOnSeek: true, secondsRequiredToStartPlayingAfterBufferUnderrun: 7)
+        let player = AudioPlayer(configuration: config, pcmProcessor: self.vocals.mixer)
         self.audioEffects = AudioEffects()
         self.analysis = AudioAnalysis()
         self.normalizationNode = AVAudioUnitEQ(numberOfBands: 0)
@@ -465,6 +487,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         self.pendingLoad = invoke
         player.delegate = self
         player.play(url: resolved)
+        self.vocals.attach(player, changed: false)
         let timeout = DispatchWorkItem { [weak self, weak player] in
           guard let self = self, self.player === player, let pending = self.pendingLoad else { return }
           self.pendingLoad = nil
@@ -513,6 +536,7 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
     }
   }
 
+  /// 系统控制与页面控制共用同一套撤销和进度同步逻辑
   func performControl(_ action: String, position: Double? = nil) throws -> JSObject {
       guard let player = self.player else { throw SiriFailure("请先选择一首歌曲") }
       switch action {
@@ -524,7 +548,10 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         }
         catch { throw error }
         self.autoPlay = true
-        if player.state == .stopped, let url = self.sourceURL { player.play(url: url) }
+        if player.state == .stopped, let url = self.sourceURL {
+          player.play(url: url)
+          self.vocals.attach(player, changed: false)
+        }
         else {
           if player.state != .playing { player.volume = 0 }
           player.resume()
@@ -538,6 +565,8 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
           if let self = self { self.trigger("state", data: self.snapshot()) }
         }
       case "stop":
+        self.gaplessPlayback.cancel(player, replacing: true)
+        self.vocals.attach(nil, changed: false)
         self.fadeTimer?.invalidate(); self.fadeTimer = nil
         self.pendingLoad?.reject("播放已停止")
         self.pendingLoad = nil
@@ -547,7 +576,9 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         guard let ms = position, ms.isFinite, player.duration > 0 else {
           throw SiriFailure("当前音源暂不支持跳转")
         }
+        if self.gaplessPlayback.slot?.transition != nil { self.gaplessPlayback.cancel(player) }
         player.seek(to: max(0, min(ms / 1000, player.duration)))
+        self.vocals.attach(player, changed: false)
         Task { @MainActor in SiriService.shared.checkpoint() }
       default: throw SiriFailure("未知播放操作")
       }
@@ -716,8 +747,10 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
             }
             catch { self.trigger("error", data: ["message": error.localizedDescription]); return }
             self.autoPlay = true
-            if player.state == .stopped, let url = self.sourceURL { player.play(url: url) }
-            else {
+            if player.state == .stopped, let url = self.sourceURL {
+              player.play(url: url)
+              self.vocals.attach(player, changed: false)
+            } else {
               if player.state != .playing { player.volume = 0 }
               player.resume()
             }
@@ -744,11 +777,15 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
       guard let self = self, let event = event as? MPChangePlaybackPositionCommandEvent,
             let player = self.player, player.duration > 0 else { return .commandFailed }
       DispatchQueue.main.async {
-        player.seek(to: event.positionTime); self.updatePosition()
-        Task { @MainActor in SiriService.shared.checkpoint() }
+        guard self.player === player else { return }
+        // 锁屏进度条也须清除本次交接，并让分离器从新的解码代次开始
+        _ = try? self.performControl("seek", position: event.positionTime * 1000)
       }
       return .success
     }))
+    observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.vocals.relieveMemory()
+    })
     observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
       guard let self = self, let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
             let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
@@ -776,6 +813,12 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
         self.updatePosition(onlyIfLyricsChanged: true)
       }
       if self.visible { self.trigger("position", data: self.snapshot()) }
+      if !self.visible, let slot = self.gaplessPlayback.slot, slot.entry == nil, !slot.notified,
+                let player = self.player, player.duration > 0,
+                player.duration - player.progress <= 5.8 * Double(player.rate) {
+        slot.notified = true
+        self.trigger("transitionReady", data: ["id": slot.id, "position": player.progress * 1000])
+      }
       if Date().timeIntervalSince(self.lastPlaybackCheckpoint) >= 5 {
         self.lastPlaybackCheckpoint = Date()
         Task { @MainActor in SiriService.shared.checkpoint() }
@@ -785,8 +828,22 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
     if let timer = timer { RunLoop.main.add(timer, forMode: .common) }
   }
 
-  // 该回调在 waitingForData 阶段触发，此时既不能暂停下载，也不能宣布音源可跳转。
-  func audioPlayerDidStartPlaying(player: AudioPlayer, with entryId: AudioEntryId) {}
+  /// 仅在预读项真正变为当前项后提交代次，不重启音频引擎
+  func audioPlayerDidStartPlaying(player: AudioPlayer, with entryId: AudioEntryId) {
+    guard self.player === player, let slot = gaplessPlayback.take(entryId) else { return }
+    sourceURL = slot.url
+    directoryLease = slot.lease
+    currentTrackId = slot.trackId
+    vocals.attach(player, changed: true)
+    autoPlay = true
+    slot.transition?.resolve(["committed": true, "status": snapshot()] as JSObject)
+    if let trackId = slot.trackId {
+      Task { @MainActor in
+        guard self.player === player, self.currentTrackId == trackId else { return }
+        SiriService.shared.didContinue(trackId: trackId)
+      }
+    }
+  }
   func audioPlayerStateChanged(player: AudioPlayer, with newState: AudioPlayerState, previous: AudioPlayerState) {
     DispatchQueue.main.async {
       guard self.player === player else { return }
@@ -810,8 +867,11 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
       }
     }
   }
+  /// 交接已由新条目的开始事件处理，只有真正的队尾才上报结束
   func audioPlayerDidFinishPlaying(player: AudioPlayer, entryId: AudioEntryId, stopReason: AudioPlayerStopReason, progress: Double, duration: Double) {
-    guard stopReason == .eof else { return }
+    guard self.player === player, stopReason == .eof else { return }
+    if gaplessPlayback.slot?.entry != nil, gaplessPlayback.slot?.entry != entryId { return }
+    vocals.attach(nil, changed: false)
     DispatchQueue.main.async {
       if self.player === player {
         Task { @MainActor in
@@ -823,16 +883,24 @@ final class NativeAudioPlugin: Plugin, AudioPlayerDelegate {
       }
     }
   }
+  /// 发生播放错误时释放所有挂起的请求
   func audioPlayerUnexpectedError(player: AudioPlayer, error: AudioPlayerError) {
     DispatchQueue.main.async {
       guard self.player === player else { return }
+      self.gaplessPlayback.cancel(player, replacing: true)
+      self.vocals.attach(nil, changed: false)
       self.loadTimeout?.cancel()
       if let pending = self.pendingLoad { pending.reject(error.localizedDescription); self.pendingLoad = nil }
       else { self.trigger("error", data: ["message": error.localizedDescription]) }
     }
   }
   func audioPlayerDidFinishBuffering(player: AudioPlayer, with entryId: AudioEntryId) {}
-  func audioPlayerDidCancel(player: AudioPlayer, queuedItems: [AudioEntryId]) {}
+  /// 只处理当前播放器的匹配撤销事件
+  func audioPlayerDidCancel(player: AudioPlayer, queuedItems: [AudioEntryId]) {
+    if self.player === player, let entry = gaplessPlayback.slot?.entry, queuedItems.contains(entry) {
+      gaplessPlayback.reject()
+    }
+  }
   func audioPlayerDidReadMetadata(player: AudioPlayer, metadata: [String: String]) {}
 }
 

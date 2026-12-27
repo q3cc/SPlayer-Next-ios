@@ -1092,10 +1092,12 @@
       "error": "安装失败"
     },
     "vocalSeparationEnabled": {
+      "iosDescription": "在播放页调节人声与伴奏。设备过热或内存不足时会暂时恢复原声",
       "label": "启用人声分离",
       "description": "开启人声分离相关功能"
     },
     "vocalSeparationModel": {
+      "iosDescription": "首次使用需下载约 28 MB 的模型。分离在设备上完成，安装后可离线使用",
       "label": "人声分离组件",
       "description": "首次使用需下载模型和运行库，删除后恢复原声",
       "hint": "下载模型和运行库后可离线使用",
@@ -1136,6 +1138,10 @@
     "allowTrialPlay": {
       "label": "允许播放试听",
       "description": "完整音源和插件都不可用时，允许播放平台返回的试听片段"
+    },
+    "gapless": {
+      "label": "无缝接续",
+      "description": "预载下一首，连续播放本地、已下载或已缓存的歌曲。在线预载会增加流量消耗"
     },
     "preloadNextTrack": {
       "label": "预载下一首歌曲",

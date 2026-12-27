@@ -139,12 +139,15 @@ open class AudioPlayer {
     private let entryProvider: AudioEntryProviding
 
     var entriesQueue: PlayerQueueEntries
+    private var continuation: AudioEntry?
 
-    public init(configuration: AudioPlayerConfiguration = .default) {
+    /// 可选的 PCM 处理器在变速和音效之前运行
+    public init(configuration: AudioPlayerConfiguration = .default, pcmProcessor: PCMProcessor? = nil) {
         self.configuration = configuration.normalizeValues()
         let engine = AVAudioEngine()
         audioEngine = engine
         rendererContext = AudioRendererContext(configuration: configuration, outputAudioFormat: outputAudioFormat)
+        rendererContext.pcmProcessor = pcmProcessor
         playerContext = AudioPlayerContext()
         entriesQueue = PlayerQueueEntries()
 
@@ -183,6 +186,28 @@ open class AudioPlayer {
         playerContext.audioPlayingEntry?.close()
         clearQueue()
         rendererContext.clean()
+    }
+
+    /// 读取消费端的解码代次与采样位置，供后台工作线程丢弃过时结果
+    public var pcmPosition: PCMPosition? {
+        guard let entry = playerContext.entriesLock.withLock(body: { playerContext.audioPlayingEntry }),
+              !entry.seekRequest.lock.withLock(body: { entry.seekRequest.requested }) else { return nil }
+        return entry.lock.withLock { PCMPosition(stream: entry.pcmStream, frame: entry.framesState.played) }
+    }
+
+    /// 在后台获取当前曲的连续 PCM 窗口，不会额外打开文件或重复请求网络
+    public func decodedPCM(from cursor: PCMPosition?, frames: Int) -> DecodedPCM? {
+        guard let entry = playerContext.entriesLock.withLock(body: { playerContext.audioPlayingEntry }),
+              !entry.seekRequest.lock.withLock(body: { entry.seekRequest.requested }) else { return nil }
+        return rendererContext.snapshot(entry: entry, from: cursor, frames: frames)
+    }
+
+    /// 仅从已排队的续播项提取首窗，取消或实际交接后不再提供旧数据
+    public func decodedContinuation(frames: Int, excluding stream: UUID? = nil) -> DecodedPCM? {
+        guard let entry = serializationQueue.sync(execute: { continuation }),
+              !entry.discarded.value,
+              entry.lock.withLock(body: { entry.pcmStream != stream }) else { return nil }
+        return rendererContext.snapshot(entry: entry, from: nil, frames: frames)
     }
 
     // MARK: Public
@@ -229,6 +254,7 @@ open class AudioPlayer {
 
         checkRenderWaitingAndNotifyIfNeeded()
         serializationQueue.sync {
+            if let continuation { discardContinuation(continuation) }
             clearQueue()
             entriesQueue.enqueue(item: audioEntry, type: .upcoming)
             playerContext.setInternalState(to: .pendingNext)
@@ -290,6 +316,73 @@ open class AudioPlayer {
     public func queue(source: CoreAudioStreamSource, entryId: String, format: AVAudioFormat) {
         let audioEntry = AudioEntry(source: source, entryId: AudioEntryId(id: entryId), outputAudioFormat: format)
         queue(audioEntry: audioEntry)
+    }
+
+    /// 只允许在当前曲还在播放时追加一个本地续播项，返回本次入队的唯一标识
+    public func enqueueContinuation(url: URL) -> AudioEntryId? {
+        guard url.isFileURL else { return nil }
+        let entry = entryProvider.provideAudioEntry(url: url)
+        let accepted = serializationQueue.sync { () -> Bool in
+            guard continuation == nil, entriesQueue.isEmpty,
+                  playerContext.entriesLock.withLock(body: { playerContext.audioPlayingEntry != nil }),
+                  playerContext.internalState.contains(.running) else { return false }
+            continuation = entry
+            entry.delegate = self
+            entriesQueue.enqueue(item: entry, type: .upcoming)
+            return true
+        }
+        guard accepted else { return nil }
+        checkRenderWaitingAndNotifyIfNeeded()
+        sourceQueue.async { [weak self] in self?.processSource() }
+        return entry.id
+    }
+
+    /// 撤销指定的续播项，保留当前曲尚未输出的原始 PCM
+    @discardableResult
+    public func cancelContinuation(_ id: AudioEntryId) -> Bool {
+        serializationQueue.sync {
+            guard let entry = continuation, entry.id == id else { return false }
+            discardContinuation(entry)
+            return true
+        }
+    }
+
+    /// 在序列化队列内裁掉尾部预读数据，再由音源队列关闭文件
+    private func discardContinuation(_ entry: AudioEntry) {
+        continuation = nil
+        entry.discarded.write { $0 = true }
+        entriesQueue.remove(item: entry, type: .upcoming)
+        entriesQueue.remove(item: entry, type: .buffering)
+        rendererContext.lock.withLock {
+            if let origin = entry.lock.withLock(body: { entry.pcmOrigin }) {
+                let keep = UInt32(max(0, origin - rendererContext.consumed))
+                let buffer = rendererContext.bufferContext
+                buffer.frameUsedCount = min(keep, buffer.frameUsedCount)
+            }
+        }
+        checkRenderWaitingAndNotifyIfNeeded()
+        sourceQueue.async { [weak self] in
+            guard let self else { return }
+            self.entriesQueue.remove(item: entry, type: .buffering)
+            if self.playerContext.audioReadingEntry === entry {
+                entry.delegate = nil
+                entry.close()
+                self.fileStreamProcessor.closeFileStreamIfNeeded()
+                self.playerContext.entriesLock.withLock { self.playerContext.audioReadingEntry = nil }
+            }
+            asyncOnMain { [weak self] in
+                guard let self else { return }
+                self.delegate?.audioPlayerDidCancel(player: self, queuedItems: [entry.id])
+            }
+            self.processSource()
+        }
+    }
+
+    /// 备用项失败只撤销续播，当前曲继续播放到自然结束
+    private func rejectBufferedEntry(_ entry: AudioEntry) {
+        sourceQueue.async { [weak self] in
+            self?.cancelContinuation(entry.id)
+        }
     }
 
     public func removeFromQueue(url: URL) {
@@ -357,6 +450,7 @@ open class AudioPlayer {
         guard playerContext.internalState != .stopped else { return }
 
         serializationQueue.sync {
+            if let continuation { discardContinuation(continuation) }
             stopEngine(reason: .userAction)
         }
         checkRenderWaitingAndNotifyIfNeeded()
@@ -364,6 +458,7 @@ open class AudioPlayer {
             guard let self = self else { return }
             self.playerContext.audioReadingEntry?.delegate = nil
             self.playerContext.audioReadingEntry?.close()
+            self.fileStreamProcessor.closeFileStreamIfNeeded()
             if let playingEntry = self.playerContext.audioPlayingEntry {
                 self.processFinishPlaying(entry: playingEntry, with: nil)
             }
@@ -389,6 +484,7 @@ open class AudioPlayer {
                 pauseEngine()
             }
             playerContext.audioPlayingEntry?.suspend()
+            checkRenderWaitingAndNotifyIfNeeded()
             sourceQueue.async { [weak self] in
                 self?.processSource()
             }
@@ -413,6 +509,8 @@ open class AudioPlayer {
             }
             startPlayer(resetBuffers: false)
         }
+        // 本地文件暂停时会让出音源队列，恢复后从同一解码位置继续
+        sourceQueue.async { [weak self] in self?.processSource() }
     }
 
     /// Seeks the audio to the specified time.
@@ -538,7 +636,15 @@ open class AudioPlayer {
         playerRenderProcessor.audioFinishedPlaying = { [weak self] entry in
             guard let self = self else { return }
             self.serializationQueue.sync {
-                let nextEntry = self.entriesQueue.dequeue(type: .buffering)
+                var nextEntry = self.entriesQueue.dequeue(type: .buffering)
+                if let pending = self.continuation {
+                    if nextEntry === pending && pending.lock.withLock(body: { pending.framesState.queued > 0 }) {
+                        self.continuation = nil
+                    } else {
+                        self.discardContinuation(pending)
+                        nextEntry = nil
+                    }
+                }
                 self.processFinishPlaying(entry: entry, with: nextEntry)
             }
             self.sourceQueue.async {
@@ -554,7 +660,11 @@ open class AudioPlayer {
                     self.processSource()
                 }
             case let .raiseError(error):
-                self.raiseUnexpected(error: error)
+                if let entry = self.playerContext.audioReadingEntry, entry !== self.playerContext.audioPlayingEntry {
+                    self.rejectBufferedEntry(entry)
+                } else {
+                    self.raiseUnexpected(error: error)
+                }
             }
         }
     }
@@ -685,7 +795,7 @@ open class AudioPlayer {
             if entriesQueue.count(for: .upcoming) > 0 {
                 let entry = entriesQueue.dequeue(type: .upcoming)
                 let shouldStartPlaying = snapshot.playing == nil
-                playerContext.setInternalState(to: .waitingForData)
+                if shouldStartPlaying { playerContext.setInternalState(to: .waitingForData) }
                 setCurrentReading(entry: entry, startPlaying: shouldStartPlaying, shouldClearQueue: false)
             } else if snapshot.playing == nil {
                 if playerContext.internalState != .stopped {
@@ -696,7 +806,7 @@ open class AudioPlayer {
 
         if let playingEntry = snapshot.playing,
            playingEntry.audioStreamState.processedDataFormat,
-           playingEntry.calculatedBitrate() > 0.0
+           fileStreamProcessor.readingLocalFile || playingEntry.calculatedBitrate() > 0.0
         {
             let currSeekVersion = playingEntry.seekRequest.version.value
             playingEntry.seekRequest.lock.lock()
@@ -714,6 +824,9 @@ open class AudioPlayer {
                 }
             }
         }
+        if let reading = playerContext.audioReadingEntry, fileStreamProcessor.readLocalFile(reading) {
+            finishBuffering(reading)
+        }
     }
 
     private func processSeekTime() {
@@ -723,7 +836,7 @@ open class AudioPlayer {
     }
 
     private func setCurrentReading(entry: AudioEntry?, startPlaying: Bool, shouldClearQueue: Bool) {
-        guard let entry = entry else { return }
+        guard let entry = entry, !entry.discarded.value else { return }
         Logger.debug("Setting current reading entry to: %@", category: .generic, args: entry.debugDescription)
         if startPlaying {
             rendererContext.fillSilenceAudioBuffer()
@@ -737,10 +850,10 @@ open class AudioPlayer {
         }
 
         entry.delegate = self
-        entry.seek(at: 0)
         playerContext.entriesLock.lock()
         playerContext.audioReadingEntry = entry
         playerContext.entriesLock.unlock()
+        if !fileStreamProcessor.openLocalFile(entry) { entry.seek(at: 0) }
 
         if startPlaying {
             if shouldClearQueue {
@@ -775,22 +888,24 @@ open class AudioPlayer {
 
             if let entry = entry, !isPlayingSameItemProbablySeek {
                 let entryId = entry.id
-                let progressInFrames = entry.progressInFrames()
-                let progress = Double(progressInFrames) / outputAudioFormat.basicStreamDescription.mSampleRate
+                let progress = entry.progress
                 let duration = entry.duration()
+                let reason = stopReason
                 asyncOnMain { [weak self] in
                     guard let self else { return }
                     self.delegate?.audioPlayerDidFinishPlaying(
                         player: self,
                         entryId: entryId,
-                        stopReason: self.stopReason,
+                        stopReason: reason,
                         progress: progress,
                         duration: duration
                     )
                 }
             }
             if !isPlayingSameItemProbablySeek {
-                playerContext.setInternalState(to: .waitingForData)
+                if entry == nil || nextEntry.lock.withLock(body: { nextEntry.framesState.queued == 0 }) {
+                    playerContext.setInternalState(to: .waitingForData)
+                }
 
                 asyncOnMain { [weak self] in
                     guard let self = self else { return }
@@ -803,18 +918,18 @@ open class AudioPlayer {
             playerContext.entriesLock.unlock()
             if let entry = entry, !isPlayingSameItemProbablySeek {
                 let entryId = entry.id
-                let progressInFrames = entry.progressInFrames()
-                let progress = Double(progressInFrames) / outputAudioFormat.basicStreamDescription.mSampleRate
+                let progress = entry.progress
                 let duration = entry.duration()
 
                 sourceQueue.async { [weak self] in
                     guard let self else { return }
                     self.processSource()
+                    let reason = self.stopReason
                     asyncOnMain {
                         self.delegate?.audioPlayerDidFinishPlaying(
                             player: self,
                             entryId: entryId,
-                            stopReason: self.stopReason,
+                            stopReason: reason,
                             progress: progress,
                             duration: duration
                         )
@@ -859,13 +974,16 @@ open class AudioPlayer {
 
 extension AudioPlayer: AudioStreamSourceDelegate {
     public func dataAvailable(source: CoreAudioStreamSource, data: Data) {
-        guard let readingEntry = playerContext.audioReadingEntry, readingEntry.has(same: source) else {
-            return
-        }
+        guard let readingEntry = playerContext.audioReadingEntry, readingEntry.has(same: source),
+              !readingEntry.discarded.value else { return }
 
         if !fileStreamProcessor.isFileStreamOpen {
             let openFileStreamStatus = fileStreamProcessor.openFileStream(with: source.audioFileHint)
             guard openFileStreamStatus == noErr else {
+                if readingEntry !== playerContext.audioPlayingEntry {
+                    rejectBufferedEntry(readingEntry)
+                    return
+                }
                 let streamError = AudioFileStreamError(status: openFileStreamStatus)
                 raiseUnexpected(error: .audioSystemError(.fileStreamError(streamError)))
                 return
@@ -878,6 +996,8 @@ extension AudioPlayer: AudioStreamSourceDelegate {
                 if let playingEntry = playerContext.audioPlayingEntry, playingEntry.has(same: source) {
                     let streamBytesError = AudioFileStreamError(status: streamBytesStatus)
                     raiseUnexpected(error: .streamParseBytesFailure(streamBytesError))
+                } else {
+                    rejectBufferedEntry(readingEntry)
                 }
                 return
             }
@@ -890,6 +1010,7 @@ extension AudioPlayer: AudioStreamSourceDelegate {
 
     public func errorOccurred(source: CoreAudioStreamSource, error: Error) {
         guard let entry = playerContext.audioReadingEntry, entry.has(same: source) else { return }
+        if entry !== playerContext.audioPlayingEntry { rejectBufferedEntry(entry); return }
         raiseUnexpected(error: .networkError(.failure(error)))
     }
 
@@ -900,22 +1021,28 @@ extension AudioPlayer: AudioStreamSourceDelegate {
             source.close()
             return
         }
-        let queuedItemId = playerContext.audioReadingEntry?.id
-        asyncOnMain { [weak self] in
-            guard let self = self else { return }
-            guard let itemId = queuedItemId else { return }
-            self.delegate?.audioPlayerDidFinishBuffering(player: self, with: itemId)
-        }
-
-        guard let readingEntry = playerContext.audioReadingEntry else {
+        guard let entry = playerContext.audioReadingEntry else {
             source.delegate = nil
             source.close()
             return
         }
+        fileStreamProcessor.finishDecoding(entry)
+        finishBuffering(entry)
+    }
 
+    /// 两种解码路径共用同一曲尾标记，只在所有有效帧已入队后通知上层
+    private func finishBuffering(_ readingEntry: AudioEntry) {
+        guard !readingEntry.discarded.value else { return }
+        let itemId = readingEntry.id
+        asyncOnMain { [weak self] in
+            guard let self else { return }
+            self.delegate?.audioPlayerDidFinishBuffering(player: self, with: itemId)
+        }
         readingEntry.lock.lock()
         readingEntry.framesState.lastFrameQueued = readingEntry.framesState.queued
+        let empty = readingEntry.framesState.queued == 0
         readingEntry.lock.unlock()
+        if empty && readingEntry !== playerContext.audioPlayingEntry { rejectBufferedEntry(readingEntry) }
 
         readingEntry.delegate = nil
         readingEntry.close()

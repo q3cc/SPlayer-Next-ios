@@ -93,7 +93,8 @@ const descriptionText = computed(() =>
     />
     <div
       v-else
-      class="flex items-center justify-between gap-4 rounded-xl bg-surface-panel border border-solid border-outline-variant/15 px-4 py-3.5 transition-all duration-300"
+      :data-control="item.type"
+      class="setting-row flex items-center justify-between gap-4 rounded-xl bg-surface-panel border border-solid border-outline-variant/15 px-4 py-3.5 transition-all duration-300"
       :class="highlightKey === item.key ? 'animate-highlight-pulse' : ''"
     >
       <div class="min-w-0 flex-1">
@@ -108,7 +109,7 @@ const descriptionText = computed(() =>
         </div>
       </div>
 
-      <div class="shrink-0 w-50 flex justify-end">
+      <div class="setting-value shrink-0 w-50 flex justify-end">
         <SSwitch
           v-if="item.type === 'switch'"
           :model-value="model"
@@ -206,3 +207,24 @@ const descriptionText = computed(() =>
     </div>
   </div>
 </template>
+
+<style scoped>
+@container settings-items (max-width: 480px) {
+  .setting-row {
+    gap: 0.75rem;
+    padding: 0.875rem;
+  }
+  .setting-row[data-control="switch"] .setting-value {
+    width: auto;
+  }
+  .setting-row:not([data-control="switch"]) {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .setting-row:not([data-control="switch"]) .setting-value {
+    width: 100%;
+    min-width: 0;
+    justify-content: flex-start;
+  }
+}
+</style>

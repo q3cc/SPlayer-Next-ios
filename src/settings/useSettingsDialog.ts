@@ -6,6 +6,7 @@ const initialParentKeys = ref<string[]>([]);
 const open = ref(false);
 const initialCategory = ref(settingsSchema[0].id);
 const initialHighlight = ref<string>();
+const initialDetail = ref(false);
 
 /**
  * 设置弹窗控制
@@ -16,6 +17,7 @@ export const useSettingsDialog = () => ({
   initialCategory,
   initialHighlight,
   initialParentKeys,
+  initialDetail,
 
   /**
    * 打开设置弹窗
@@ -27,6 +29,7 @@ export const useSettingsDialog = () => ({
     if (isIOS && initialCategory.value === "externalLyric") initialCategory.value = "desktopLyric";
     if (isMobile && !settingsSchema.some((item) => item.id === initialCategory.value))
       initialCategory.value = settingsSchema[0].id;
+    initialDetail.value = Boolean(category || highlight);
     initialHighlight.value = highlight;
     initialParentKeys.value = parentKeys;
     open.value = true;

@@ -310,7 +310,7 @@ const webPlayer: PlayerApi = {
   getDefaultDeviceName: async () => ({ success: true, data: device.id }),
   setOutputDevice: async () => ok(),
   getSelectedDeviceName: async () => ({ success: true, data: device.id }),
-  // 移动端原生播放器仅支持单音轨，曲尾走普通切歌流程
+  // 浏览器预览和 Android 走普通切歌，iOS 原生实现覆盖以下方法
   prepareNext: async () => ({ ready: false }),
   cancelPrepared: async () => {},
   transitionPrepared: async () => ({ success: false, error: "移动端不支持交叉过渡" }),

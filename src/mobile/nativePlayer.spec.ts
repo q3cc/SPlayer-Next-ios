@@ -114,7 +114,7 @@ it("加载前安装原生事件，返回真实进度并同步歌词小窗", asyn
   expect((await player.load("https://example.com/song.mp3", { autoPlay: false })).success).toBe(
     true,
   );
-  expect(mocks.listener).toHaveBeenCalledTimes(8);
+  expect(mocks.listener).toHaveBeenCalledTimes(9);
   expect(mocks.invoke).toHaveBeenCalledWith("plugin:native-audio|load", {
     source: "https://example.com/song.mp3",
     autoPlay: false,
@@ -309,4 +309,130 @@ it("只有开启频谱且页面可见时转发真实频谱", async () => {
   event.mockClear();
   callback(data);
   expect(event).not.toHaveBeenCalled();
+});
+
+it("iOS 无缝接续只准备完整本地文件并按代次撤回", async () => {
+  const player = createNativePlayer({} as PlayerApi);
+  const source = "file:///Library/cache/song.flac";
+  mocks.invoke.mockResolvedValue({ ready: true });
+  for (const [url, start, end] of [
+    ["https://example.com/stream", 0, undefined],
+    [source, 42, undefined],
+    [source, 0, 42000],
+  ] as const) {
+    expect(
+      await player.prepareNext("old", url, start, undefined, { mode: "gapless", endMs: end }),
+    ).toEqual({ ready: false });
+  }
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(await player.prepareNext("next", source, 0, undefined, { mode: "gapless" })).toEqual({
+    ready: true,
+  });
+  expect(mocks.invoke).toHaveBeenCalledWith("plugin:native-audio|gapless", {
+    action: "prepare",
+    id: "next",
+    source,
+  });
+  await player.cancelPrepared("old");
+  expect(mocks.invoke).toHaveBeenLastCalledWith("plugin:native-audio|gapless", {
+    action: "cancel",
+    id: "old",
+  });
+});
+
+it("当前曲为 CUE 区间时不会等待整张音轨的文件末尾", async () => {
+  const player = createNativePlayer({} as PlayerApi);
+  const meta = {
+    source: "local" as const,
+    id: "cue",
+    title: "CUE",
+    artists: [],
+    duration: 12000,
+    cueAudioPath: "/album.flac",
+    cueStartMs: 0,
+    cueEndMs: 12000,
+  };
+  await player.load(meta.cueAudioPath, { meta });
+  mocks.invoke.mockClear();
+  const result = await player.prepareNext("slot", "/next.flac", 0, undefined, { mode: "gapless" });
+  expect(result).toEqual({ ready: false });
+  expect(mocks.invoke).not.toHaveBeenCalled();
+});
+
+it("只在原生跨过曲尾后更新卡片和进度，不重启引擎或中断 Siri", async () => {
+  const player = createNativePlayer({} as PlayerApi);
+  const meta = {
+    source: "local" as const,
+    id: "next",
+    title: "下一曲",
+    duration: 22000,
+    artists: [],
+  };
+  let commit!: () => void;
+  mocks.invoke.mockImplementation(async (command: string, payload: { action?: string }) => {
+    if (command === "plugin:native-audio|gapless" && payload.action === "transition") {
+      await new Promise<void>((resolve) => {
+        commit = resolve;
+      });
+      return { committed: true, status: { ...status, position: 38, duration: 22000 } };
+    }
+    return {};
+  });
+  mocks.track.mockClear();
+  const pending = player.transitionPrepared(
+    "slot",
+    "file:///next.flac",
+    3200,
+    "standard",
+    { meta },
+    "gapless",
+  );
+  await vi.waitFor(() => expect(commit).toBeTypeOf("function"));
+  expect(mocks.track).not.toHaveBeenCalled();
+  commit();
+  expect(await pending).toMatchObject({
+    success: true,
+    data: {
+      generation: 1,
+      mediaInfo: { title: "下一曲", duration: 22000 },
+      playback: { position: 38, state: "playing", speed: 1 },
+    },
+  });
+  expect(mocks.track).toHaveBeenLastCalledWith(meta);
+  expect(mocks.invoke.mock.calls.map(([command]) => command)).not.toContain(
+    "plugin:native-audio|load",
+  );
+  expect(mocks.invoke.mock.calls.map(([command]) => command)).not.toContain(
+    "plugin:native-audio|siri",
+  );
+});
+
+it("撤回预读不携带强制跳曲错误，手动停止后丢弃迟到的交接", async () => {
+  const player = createNativePlayer({} as PlayerApi);
+  const meta = {
+    source: "local" as const,
+    id: "next",
+    title: "下一曲",
+    duration: 22000,
+    artists: [],
+  };
+  mocks.invoke.mockResolvedValue({ committed: false });
+  const transition = () =>
+    player.transitionPrepared("slot", "file:///next.flac", 3200, "standard", { meta }, "gapless");
+  expect(await transition()).toEqual({ success: false });
+  mocks.track.mockClear();
+  let commit!: () => void;
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command !== "plugin:native-audio|gapless") return status;
+    await new Promise<void>((resolve) => {
+      commit = resolve;
+    });
+    return { committed: true, status };
+  });
+  const pending = transition();
+  await vi.waitFor(() => expect(commit).toBeTypeOf("function"));
+  await player.stop();
+  commit();
+  expect(await pending).toEqual({ success: false });
+  expect(mocks.track).not.toHaveBeenCalled();
 });

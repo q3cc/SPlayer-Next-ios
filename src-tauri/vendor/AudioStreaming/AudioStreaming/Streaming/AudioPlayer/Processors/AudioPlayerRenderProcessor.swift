@@ -64,18 +64,18 @@ final class AudioPlayerRenderProcessor: NSObject {
         let frameSizeInBytes = bufferContext.sizeInBytes
         let used = bufferContext.frameUsedCount
         let start = bufferContext.frameStartIndex
-        let end = (bufferContext.frameStartIndex + bufferContext.frameUsedCount) % bufferContext.totalFrameCount
         let signal = rendererContext.waiting.value && used < bufferContext.totalFrameCount / 2
 
         if let playingEntry = playingEntry {
             playingEntry.lock.lock()
-            let framesState = playingEntry.framesState
+            let framesState = (queued: playingEntry.framesState.queued,
+                               lastFrameQueued: playingEntry.framesState.lastFrameQueued)
             playingEntry.lock.unlock()
 
             if state == .waitingForData {
                 var requiredFramesToStart = rendererContext.framesRequiredToStartPlaying
                 if framesState.lastFrameQueued >= 0 {
-                    requiredFramesToStart = min(requiredFramesToStart, Double(playingEntry.framesState.lastFrameQueued))
+                    requiredFramesToStart = min(requiredFramesToStart, Double(framesState.lastFrameQueued))
                 }
 
                 if readingEntry === playingEntry, framesState.queued < Int(requiredFramesToStart)
@@ -100,70 +100,29 @@ final class AudioPlayerRenderProcessor: NSObject {
                 }
             }
         }
-        rendererContext.lock.unlock()
-
+        // 读取与推进指针在同一临界区完成，取消预读时不能越过当前曲的尾部
         var totalFramesCopied: UInt32 = 0
-        if used > 0 && !waitForBuffer && playingEntry != nil && state.contains(.running) && state != .paused {
-            if end > start {
-                let framesToCopy = min(inNumberFrames, used)
-                bufferList.mBuffers.mNumberChannels = 2
-                bufferList.mBuffers.mDataByteSize = frameSizeInBytes * framesToCopy
-
-                if isMuted {
-                    if let mData = bufferList.mBuffers.mData {
-                        memset(mData, 0, Int(bufferList.mBuffers.mDataByteSize))
-                    }
-                } else {
-                    if let mDataBuffer = audioBuffer.mData {
-                        memcpy(bufferList.mBuffers.mData, mDataBuffer + Int(start * frameSizeInBytes), Int(bufferList.mBuffers.mDataByteSize))
-                    }
-                }
-                totalFramesCopied = framesToCopy
-
-                rendererContext.lock.lock()
-                bufferContext.frameStartIndex = (bufferContext.frameStartIndex + totalFramesCopied) % bufferContext.totalFrameCount
-                bufferContext.frameUsedCount -= totalFramesCopied
-                rendererContext.lock.unlock()
-
+        if used > 0 && !waitForBuffer && playingEntry != nil && state.contains(.running) && state != .paused,
+           let target = bufferList.mBuffers.mData, let source = audioBuffer.mData {
+            totalFramesCopied = min(inNumberFrames, used)
+            let first = min(totalFramesCopied, bufferContext.totalFrameCount - start)
+            let bytes = Int(first * frameSizeInBytes)
+            if isMuted {
+                memset(target, 0, Int(totalFramesCopied * frameSizeInBytes))
             } else {
-                let frameToCopy = min(inNumberFrames, bufferContext.totalFrameCount - start)
-                bufferList.mBuffers.mNumberChannels = 2
-                bufferList.mBuffers.mDataByteSize = frameSizeInBytes * frameToCopy
-
-                if isMuted {
-                    if let mData = bufferList.mBuffers.mData {
-                        memset(mData, 0, Int(bufferList.mBuffers.mDataByteSize))
-                    }
-                } else {
-                    if let mDataBuffer = audioBuffer.mData {
-                        memcpy(bufferList.mBuffers.mData, mDataBuffer + Int(start * frameSizeInBytes), Int(bufferList.mBuffers.mDataByteSize))
-                    }
+                memcpy(target, source + Int(start * frameSizeInBytes), bytes)
+                if first < totalFramesCopied {
+                    memcpy(target + bytes, source, Int((totalFramesCopied - first) * frameSizeInBytes))
                 }
-
-                var moreFramesToCopy: UInt32 = 0
-                let delta = inNumberFrames - frameToCopy
-                if delta > 0 {
-                    moreFramesToCopy = min(delta, end)
-                    bufferList.mBuffers.mNumberChannels = 2
-                    bufferList.mBuffers.mDataByteSize += frameSizeInBytes * moreFramesToCopy
-                    if let ioBufferData = bufferList.mBuffers.mData {
-                        if isMuted {
-                            memset(ioBufferData + Int(frameToCopy * frameSizeInBytes), 0, Int(frameSizeInBytes * moreFramesToCopy))
-                        } else {
-                            if let mDataBuffer = audioBuffer.mData {
-                                memcpy(ioBufferData + Int(frameToCopy * frameSizeInBytes), mDataBuffer, Int(frameSizeInBytes * moreFramesToCopy))
-                            }
-                        }
-                    }
-                }
-                totalFramesCopied = frameToCopy + moreFramesToCopy
-
-                rendererContext.lock.lock()
-                bufferContext.frameStartIndex = (bufferContext.frameStartIndex + totalFramesCopied) % bufferContext.totalFrameCount
-                bufferContext.frameUsedCount -= totalFramesCopied
-                rendererContext.lock.unlock()
             }
+            bufferContext.frameStartIndex = (start + totalFramesCopied) % bufferContext.totalFrameCount
+            bufferContext.frameUsedCount -= totalFramesCopied
+            rendererContext.consumed += Int(totalFramesCopied)
+        }
+        rendererContext.lock.unlock()
+        bufferList.mBuffers.mDataByteSize = inNumberFrames * frameSizeInBytes
 
+        if totalFramesCopied > 0 {
             if playerContext.internalState != .playing {
                 playerContext.setInternalState(to: .playing, when: { state -> Bool in
                     state.contains(.running) && state != .paused
@@ -199,64 +158,41 @@ final class AudioPlayerRenderProcessor: NSObject {
             }
         }
 
-        guard let currentPlayingEntry = playingEntry else {
-            return nil
-        }
-        currentPlayingEntry.lock.lock()
+        guard let playingEntry else { return nil }
 
-        var extraFramesPlayedNotAssigned = 0
-        var framesPlayedForCurrent = Int(totalFramesCopied)
+        // 同一次回调可能横跨曲尾。按所属曲目分别混音和记账，避免漏掉下一曲的头几帧
+        var current = playingEntry
+        var offset = 0
+        var finished = false
+        repeat {
+            current.lock.lock()
+            let frames = current.framesState
+            let position = PCMPosition(stream: current.pcmStream, frame: frames.played)
+            let remaining = Int(totalFramesCopied) - offset
+            let count = frames.lastFrameQueued < 0 ? remaining : min(remaining, max(0, frames.lastFrameQueued - frames.played))
+            frames.played += count
+            let lastFramePlayed = frames.played == frames.lastFrameQueued
+            current.lock.unlock()
 
-        if currentPlayingEntry.framesState.lastFrameQueued >= 0 {
-            let playedFrames = currentPlayingEntry.framesState.lastFrameQueued - currentPlayingEntry.framesState.played
-            framesPlayedForCurrent = min(playedFrames, framesPlayedForCurrent)
-        }
-
-        currentPlayingEntry.framesState.played += Int(framesPlayedForCurrent)
-        extraFramesPlayedNotAssigned = Int(totalFramesCopied) - framesPlayedForCurrent
-
-        let lastFramePlayed = currentPlayingEntry.framesState.played == currentPlayingEntry.framesState.lastFrameQueued
-
-        currentPlayingEntry.lock.unlock()
-        if signal || lastFramePlayed {
-            playerContext.entriesLock.lock()
-            let entry = playerContext.audioPlayingEntry
-            playerContext.entriesLock.unlock()
-            if lastFramePlayed, playingEntry === entry {
-                audioFinishedPlaying?(playingEntry)
-
-                while extraFramesPlayedNotAssigned > 0 {
-                    playerContext.entriesLock.lock()
-                    let newEntry = playerContext.audioPlayingEntry
-                    playerContext.entriesLock.unlock()
-                    if let newEntry = newEntry {
-                        var framesPlayedForCurrent = extraFramesPlayedNotAssigned
-
-                        newEntry.lock.lock()
-                        let framesState = newEntry.framesState
-                        if newEntry.framesState.lastFrameQueued > 0 {
-                            framesPlayedForCurrent = min(framesState.lastFrameQueued - framesState.played, framesPlayedForCurrent)
-                        }
-
-                        newEntry.framesState.played += framesPlayedForCurrent
-
-                        if framesState.played == framesState.lastFrameQueued {
-                            newEntry.lock.unlock()
-                            audioFinishedPlaying?(newEntry)
-                        } else {
-                            newEntry.lock.unlock()
-                        }
-
-                        extraFramesPlayedNotAssigned -= framesPlayedForCurrent
-
-                    } else {
-                        break
-                    }
-                }
+            if !isMuted, count > 0, let pointer = bufferList.mBuffers.mData,
+               let processor = rendererContext.pcmProcessor {
+                let samples = UnsafeMutableBufferPointer(start: pointer.assumingMemoryBound(to: Float.self) + offset * 2,
+                                                         count: count * 2)
+                processor.mix(samples, at: position)
             }
-            if rendererContext.waiting.value {
-                rendererContext.packetsSemaphore.signal()
-            }
+            offset += count
+            guard lastFramePlayed,
+                  playerContext.entriesLock.withLock(body: { playerContext.audioPlayingEntry === current }) else { break }
+            finished = true
+            audioFinishedPlaying?(current)
+            guard offset < Int(totalFramesCopied),
+                  let next = playerContext.entriesLock.withLock(body: { playerContext.audioPlayingEntry }),
+                  next !== current else { break }
+            current = next
+        } while offset < Int(totalFramesCopied)
+
+        if (signal || finished) && rendererContext.waiting.value {
+            rendererContext.packetsSemaphore.signal()
         }
 
         rendererContext.inOutAudioBufferList[0].mBuffers.mData = bufferList.mBuffers.mData

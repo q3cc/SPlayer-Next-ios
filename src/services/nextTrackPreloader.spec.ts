@@ -32,6 +32,8 @@ const mocks = vi.hoisted(() => ({
     trackLoading: false,
     playIndex: 0,
     fmMode: false,
+    abLoop: { enable: false },
+    repeatMode: "list",
     shuffleMode: "off",
   },
   candidate: { track: { id: "next", source: "netease" } },
@@ -62,6 +64,8 @@ describe("下一曲真实预载", () => {
     vi.clearAllMocks();
     mocks.resolve.mockReset();
     mocks.status = reactive({ ...mocks.status, state: "playing", trackLoading: false });
+    mocks.status.abLoop = { enable: false };
+    mocks.status.repeatMode = "list";
     mocks.settings = reactive(mocks.settings);
     mocks.settings.player.preloadNextTrack = true;
     mocks.settings.player.transitionMode = "crossfade";
@@ -590,6 +594,37 @@ describe("下一曲真实预载", () => {
       preloader.consumePreloadedTrack(mocks.candidate.track as Track)?.preparedId,
     ).toBeUndefined();
   });
+
+  it.each(["关闭预载", "更换下一首", "启用 AB 循环", "单曲循环"])(
+    "iOS 在曲尾前%s会撤回已排队的续播项",
+    async (change) => {
+      Object.assign(window.api, { system: { platform: "ios" } });
+      mocks.settings.player.transitionMode = "none";
+      mocks.resolve.mockResolvedValue({
+        source: "file:///next.flac",
+        provider: "download",
+        fromCache: false,
+      });
+      const preloader = await import("./nextTrackPreloader");
+      preloader.installNextTrackPreloadWatchers();
+      preloader.scheduleNextTrackPreload();
+      await flushPromises();
+      const slot = preloader.beginPreparedTransition(mocks.candidate.track as Track)!;
+      mocks.status.state = "paused";
+      await flushPromises();
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      if (change === "关闭预载") mocks.settings.player.preloadNextTrack = false;
+      if (change === "更换下一首") mocks.candidate.track = { id: "another", source: "netease" };
+      if (change === "启用 AB 循环") mocks.status.abLoop.enable = true;
+      if (change === "单曲循环") mocks.status.repeatMode = "one";
+      preloader.scheduleNextTrackPreload();
+      await flushPromises();
+      expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(slot.preparedId);
+      expect(mocks.prepare).toHaveBeenCalledTimes(1);
+      preloader.finishPreparedTransition(slot.preparedId!);
+      await flushPromises();
+    },
+  );
 
   it.each(["关闭过渡", "修改倾向", "关闭预载"])("%s 时保留已提交交接的所有权", async (change) => {
     mocks.resolve.mockResolvedValue({

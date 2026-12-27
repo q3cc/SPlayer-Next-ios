@@ -6,6 +6,7 @@ import type { Track } from "@shared/types/player";
 import type { ResolvedTrackSource } from "@/services/audioSource";
 import { resolveTrackSource } from "@/services/audioSource";
 import { getNextTrackCandidate } from "@/core/player/candidate";
+import { isIOS } from "@/utils/config";
 import { invalidatePreloadedLyric, preloadLyricForTrack } from "@/services/lyric/preload";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
@@ -35,6 +36,7 @@ let cachedResult: NextTrackPreloadResult | null = null;
 let currentContextKey: string | null = null;
 let pendingCover: HTMLImageElement | null = null;
 let transitionPreparedId: string | null = null;
+let iosTransition: { context: string; index: number; current: string | undefined } | null = null;
 let stopContextWatch: (() => void) | null = null;
 let stopAutoMixComponents: (() => void) | null = null;
 
@@ -190,6 +192,14 @@ export const beginPreparedTransition = (
   const result = consumePreloadedTrack(track);
   if (!result?.preparedId) return null;
   transitionPreparedId = result.preparedId;
+  if (isIOS) {
+    const status = useStatusStore();
+    iosTransition = {
+      context: result.contextKey,
+      index: status.playIndex,
+      current: status.currentTrack?.id,
+    };
+  }
   return result;
 };
 
@@ -201,6 +211,7 @@ export const beginPreparedTransition = (
 export const finishPreparedTransition = (id: string, rejected?: NextTrackPreloadResult): void => {
   if (transitionPreparedId !== id) return;
   transitionPreparedId = null;
+  iosTransition = null;
   if (rejected) {
     cachedResult = { ...rejected, preparedId: undefined, autoMixStartMs: undefined };
     currentContextKey = rejected.contextKey;
@@ -209,11 +220,50 @@ export const finishPreparedTransition = (id: string, rejected?: NextTrackPreload
   scheduleNextTrackPreload();
 };
 
+/** 以同一套跳过规则核对尚未出声的续播项和常规预载项 */
+const nextCandidate = () => {
+  const settings = useSettingsStore();
+  const status = useStatusStore();
+  return getNextTrackCandidate({
+    playIndex: status.playIndex,
+    queue: queue.queue.value,
+    fmMode: status.fmMode,
+    fuckDjMode: settings.preset.fuckDjMode,
+    skipKeywordsSongs: settings.preset.skipKeywordsSongs,
+    skipTrackKeywords: settings.preset.skipTrackKeywords,
+    shuffleMode: status.shuffleMode,
+  });
+};
+
+/** iOS 的交接在曲尾前数秒排队。候选曲变更或开启循环时及时撤回，等待原生回执再释放槽位 */
+const checkPendingContinuation = (): void => {
+  if (!iosTransition || !transitionPreparedId) return;
+  const status = useStatusStore();
+  const settings = useSettingsStore();
+  const candidate = nextCandidate();
+  if (
+    settings.player.preloadNextTrack &&
+    !status.fmMode &&
+    !status.abLoop.enable &&
+    status.repeatMode !== "one" &&
+    status.playIndex === iosTransition.index &&
+    status.currentTrack?.id === iosTransition.current &&
+    candidate &&
+    buildContextKey(candidate.track) === iosTransition.context
+  )
+    return;
+  iosTransition = null;
+  void window.api.player.cancelPrepared(transitionPreparedId).catch(console.warn);
+};
+
 /**
  * 调度下一首预载任务
  */
 export const scheduleNextTrackPreload = (): void => {
-  if (transitionPreparedId) return;
+  if (transitionPreparedId) {
+    checkPendingContinuation();
+    return;
+  }
   const settings = useSettingsStore();
   if (!settings.player.preloadNextTrack) {
     invalidateNextTrackPreload();
@@ -231,16 +281,7 @@ export const scheduleNextTrackPreload = (): void => {
     invalidateNextTrackPreload();
     return;
   }
-  const candidateResult = getNextTrackCandidate({
-    playIndex: status.playIndex,
-    queue: queue.queue.value,
-    fmMode: status.fmMode,
-    fuckDjMode: settings.preset.fuckDjMode,
-    skipKeywordsSongs: settings.preset.skipKeywordsSongs,
-    skipTrackKeywords: settings.preset.skipTrackKeywords,
-    shuffleMode: status.shuffleMode,
-  });
-
+  const candidateResult = nextCandidate();
   if (!candidateResult) {
     invalidateNextTrackPreload();
     return;
@@ -363,6 +404,7 @@ export const installNextTrackPreloadWatchers = (): void => {
       status.state,
       status.fmMode,
       status.shuffleMode,
+      ...(isIOS ? [status.abLoop.enable, status.repeatMode] : []),
       settings.preset.fuckDjMode,
       settings.preset.skipKeywordsSongs,
       settings.preset.skipTrackKeywords.join(","),

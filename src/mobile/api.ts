@@ -28,7 +28,8 @@ import { mobileMediaSession } from "./mediaSession";
 import { mobileLyricPip } from "./lyricPip";
 import { mobileUpdate } from "./update";
 import { isAndroid } from "./platform";
-import { mobileCache } from "./cache";
+import { cancelMobilePreload, mobileCache } from "./cache";
+import { mobileVocalBalance, syncVocalSettings } from "./vocalBalance";
 import type { PluginsApi, PluginInfo, PlaybackEventKind } from "@shared/types/plugin";
 
 let pluginsPromise: Promise<typeof import("./plugins")> | undefined;
@@ -110,6 +111,7 @@ const loadPlayer = async (): Promise<PlayerApi> => {
 /** 设置、恢复备份与重置都同步当前播放中的音效。 */
 const syncMobileAudioSettings = async (): Promise<void> => {
   const player = await loadPlayer();
+  await syncVocalSettings();
   const equalizer = store.get("player.equalizer");
   const results = [
     await player.setEqualizerBands([...equalizer.bands]),
@@ -133,6 +135,28 @@ const mobilePlayer = new Proxy(
           playerEventListeners.add(listener);
           void loadPlayer();
           return () => playerEventListeners.delete(listener);
+        };
+      }
+      if (property === "cancelPrepared") {
+        return async (id: string) => {
+          cancelMobilePreload(id);
+          const player = await loadPlayer();
+          await player.cancelPrepared(id);
+        };
+      }
+      if (property === "transitionPrepared") {
+        return async (...args: Parameters<PlayerApi["transitionPrepared"]>) => {
+          const player = await loadPlayer();
+          const result = await player.transitionPrepared(...args);
+          if (result.success) {
+            const meta = args[4].meta;
+            await lastfmTrackLoaded(
+              meta,
+              result.data?.mediaInfo?.duration ?? meta?.duration ?? 0,
+              true,
+            );
+          }
+          return result;
         };
       }
       if (property === "load") {
@@ -303,6 +327,8 @@ const api = {
         if (!result.success) throw new Error(result.error);
       }
       store.set(key, value);
+      if (key === "system.vocalSeparationEnabled" || key === "system.keepVocalBalanceOnTrackChange")
+        await syncVocalSettings();
       if (
         key === "mcp" ||
         key === "externalApi" ||
@@ -368,6 +394,7 @@ const api = {
     },
   },
   player: mobilePlayer,
+  vocalBalance: mobileVocalBalance,
   system: {
     installType: isAndroid ? "apk" : "ipa",
     platform: isAndroid ? "android" : "ios",

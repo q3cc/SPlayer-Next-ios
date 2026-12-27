@@ -36,3 +36,13 @@ it("移动端显示 Last.fm 和外部控制，但不开放 Discord 和 WebSocket
       .items.map((item) => item.key),
   ).not.toContain("externalApiWs");
 });
+
+it("iOS 仅开放无缝接续与本地人声分离，保留原有预载偏好", () => {
+  const items = player.sections!.flatMap((section) => section.items);
+  expect(items.find((item) => item.key === "gapless")?.binding).toEqual({
+    store: "settings",
+    path: "player.preloadNextTrack",
+  });
+  expect(items.some((item) => item.key === "vocalSeparationEnabled")).toBe(true);
+  expect(player.sections!.some((section) => section.id === "playbackTransition")).toBe(false);
+});

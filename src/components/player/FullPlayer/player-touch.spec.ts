@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@vueuse/core", () => ({ useMediaQuery: () => ref(true) }));
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
-vi.mock("@/utils/config", () => ({ isMobile: true }));
+vi.mock("@/utils/config", () => ({ isMobile: true, isIOS: true }));
 vi.mock("@/stores/status", () => ({ useStatusStore: () => mocks.status }));
 vi.mock("@/stores/media", () => ({ useMediaStore: () => mocks.media }));
 vi.mock("@/stores/settings", () => ({ useSettingsStore: () => mocks.settings }));
@@ -93,6 +93,7 @@ const createPlayer = () =>
           [
             "ChevronDown",
             "TextQuote",
+            "Mic",
             "Minimize",
             "Maximize",
             "MessageCircle",
@@ -143,11 +144,17 @@ beforeEach(() => {
       enableSpectrum: false,
     },
     lyric: { adaptiveFontSize: false, fontSize: 28, fontWeight: 400, engine: "default" },
-    system: { download: { enabled: false } },
+    system: { download: { enabled: false }, system: { vocalSeparationEnabled: true } },
   });
 });
 
 describe("传统全屏播放器触摸手势", () => {
+  it("窄屏全屏页可直接打开人声分离", async () => {
+    const wrapper = createPlayer();
+    await wrapper.get('[aria-label="settings.section.vocalBalance"]').trigger("click");
+    expect(mocks.status.vocalBalanceOpen).toBe(true);
+    wrapper.unmount();
+  });
   it("顶部下滑收起，其他区域滑动和鼠标拖动不触发收起", async () => {
     const wrapper = createPlayer();
     const header = wrapper.get(".full-player-header");

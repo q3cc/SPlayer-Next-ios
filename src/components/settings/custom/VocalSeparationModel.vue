@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useVocalBalanceState } from "@/services/vocalBalance";
+import { isIOS } from "@/utils/config";
 import { formatFileSize } from "@/utils/format";
 
 defineOptions({ inheritAttrs: false });
@@ -66,7 +67,13 @@ const updateInstallation = async (action: ModelAction): Promise<void> => {
   <SDialog
     v-model:open="open"
     :title="t('settings.vocalSeparationModel.label')"
-    :description="t('settings.vocalSeparationModel.hint')"
+    :description="
+      t(
+        isIOS
+          ? 'settings.vocalSeparationModel.iosDescription'
+          : 'settings.vocalSeparationModel.hint',
+      )
+    "
     width="min(460px, calc(100vw - 32px))"
   >
     <template #trigger>

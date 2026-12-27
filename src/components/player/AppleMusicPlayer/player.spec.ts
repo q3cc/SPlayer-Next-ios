@@ -28,6 +28,7 @@ vi.mock("@/stores/status", () => ({ useStatusStore: () => mocks.status }));
 vi.mock("@/stores/media", () => ({ useMediaStore: () => mocks.media }));
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: () => ({
+    system: { system: { vocalSeparationEnabled: true } },
     player: { playerBgFps: 30, playerBgRenderScale: 0.5, playerBgFlowSpeed: 4 },
     lyric: { engine: "custom", showTranslation: true },
   }),
@@ -228,6 +229,8 @@ it("三点菜单可打开播放器工具并调用桌面歌词", async () => {
     await flushPromises();
     expect(wrapper.findComponent({ name }).exists(), name).toBe(true);
   }
+  wrapper.findComponent({ name: "SDropdownMenu" }).vm.$emit("select", "am-vocals");
+  expect(mocks.status.vocalBalanceOpen).toBe(true);
   wrapper.findComponent({ name: "SDropdownMenu" }).vm.$emit("select", "am-desktop-lyric");
   await flushPromises();
   expect(toggleDesktopLyric).toHaveBeenCalledOnce();

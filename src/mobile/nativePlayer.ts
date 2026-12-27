@@ -2,6 +2,7 @@ import { addPluginListener, convertFileSrc, invoke } from "@tauri-apps/api/core"
 import type {
   FftData,
   IpcResponse,
+  LoadOptions,
   LoadResult,
   PlayerApi,
   PlayerEvent,
@@ -25,6 +26,7 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
     isFinished: false,
   };
   let generation = 0;
+  let currentIsCue = false;
   let cover: string | null = null;
   let configuring: Promise<IpcResponse> = Promise.resolve({ success: true });
   let effects = {
@@ -100,6 +102,11 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
         );
         if (import.meta.env.VITE_MOBILE_TARGET !== "android" && !isAndroid)
           subscriptions.push(
+            await addPluginListener<{ id: string; position: number }>(
+              "native-audio",
+              "transitionReady",
+              (data) => emit({ type: "transitionReady", data }),
+            ),
             await addPluginListener("native-audio", "airplaySession", (value) =>
               console.info("[airplay] native-session", value),
             ),
@@ -169,6 +176,160 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
     }
   };
 
+  /** 普通加载和无缝交接共用元数据与系统播放卡片，后者只在原生确认后推进代次 */
+  const openTrack = async (
+    source: string,
+    options: LoadOptions = {},
+    transitionId?: string,
+  ): Promise<IpcResponse<LoadResult>> => {
+    let current = transitionId ? generation : ++generation;
+    const playbackSource = neteaseCdnUrl(source);
+    const sourceType = /^(https?):/i.test(source)
+      ? "http"
+      : source.startsWith("content:")
+        ? "content"
+        : source.startsWith("file:")
+          ? "file"
+          : "path";
+    console.info("[native-audio] load-start", {
+      sourceType,
+      autoPlay: options.autoPlay !== false,
+    });
+    try {
+      await initialize();
+      const downloaded =
+        !transitionId && options.meta
+          ? await findDownloadMedia(options.meta).catch(() => null)
+          : await readDownloadMedia(playbackSource).catch(() => null);
+      if (current !== generation) return { success: false, error: "已切换歌曲" };
+      const baseMeta = options.meta ?? downloaded?.track;
+      const meta =
+        baseMeta && downloaded?.coverPath
+          ? {
+              ...baseMeta,
+              cover: convertFileSrc(downloaded.coverPath),
+              coverOriginal: downloadFileUrl(downloaded.coverPath),
+            }
+          : baseMeta;
+      const trackId = options.meta ? `${options.meta.source}:${options.meta.id}` : null;
+      let value: PlayerStatus;
+      let playback: LoadResult["playback"];
+      if (transitionId) {
+        const result = await invoke<{ committed: boolean; status?: PlayerStatus }>(
+          "plugin:native-audio|gapless",
+          { action: "transition", id: transitionId, source, trackId },
+        );
+        if (current !== generation || !result.committed || !result.status)
+          return { success: false };
+        current = ++generation;
+        value = result.status;
+        playback = {
+          position: value.position,
+          speed: value.speed,
+          state: value.state,
+          timestamp: Date.now(),
+        };
+      } else {
+        if (import.meta.env.VITE_MOBILE_TARGET !== "android" && !isAndroid) {
+          await invoke("plugin:native-audio|siri", {
+            request: JSON.stringify({ action: "interrupt" }),
+          });
+          // 等待 Siri 交还播放控制期间，用户可能已切换到另一首歌
+          if (current !== generation) return { success: false, error: "已切换歌曲" };
+        }
+        value = await invoke<PlayerStatus>("plugin:native-audio|load", {
+          source: downloaded ? downloadFileUrl(downloaded.audioPath) : playbackSource,
+          autoPlay: options.autoPlay !== false,
+          trackId,
+        });
+        if (current !== generation) return { success: false, error: "已切换歌曲" };
+      }
+      currentIsCue = meta?.cueEndMs != null || meta?.cueStartMs != null || !!meta?.cueAudioPath;
+      cover = meta?.coverOriginal ?? meta?.cover ?? null;
+      mobileMediaSession.setTrack(meta ?? null);
+      update(value);
+      if (!transitionId && options.startPosition && options.startPosition > 0) {
+        const seek = await control("seek", options.startPosition);
+        if (!seek.success) console.warn("[native-audio] 恢复进度失败", seek.error);
+      }
+      console.info("[native-audio] load-ready", { sourceType, duration: value.duration });
+      const quality = options.meta?.quality ?? {
+        sampleRate: 0,
+        channels: 2,
+        bitsPerSample: 0,
+        bitRate: 0,
+        codec: "Audio",
+      };
+      const metadata: {
+        title?: string;
+        artist?: string;
+        album?: string;
+        duration?: number;
+        embeddedLyric?: string;
+        externalLyrics?: {
+          format: import("@shared/types/lyrics").LyricFormat;
+          path: string;
+        }[];
+      } =
+        options.meta?.source === "local"
+          ? await invoke<{
+              title?: string;
+              artist?: string;
+              album?: string;
+              duration?: number;
+              embeddedLyric?: string;
+              externalLyrics?: {
+                format: import("@shared/types/lyrics").LyricFormat;
+                path: string;
+              }[];
+            }>("plugin:native-audio|read_metadata", {
+              source: playbackSource,
+              autoPlay: false,
+              trackId: null,
+            }).catch(() => ({}))
+          : {};
+      if (current !== generation) return { success: false, error: "已切换歌曲" };
+      return {
+        success: true,
+        data: {
+          generation: current,
+          ...(playback ? { playback } : {}),
+          detail: {
+            quality,
+            downloaded: Boolean(downloaded),
+            embeddedLyric: metadata.embeddedLyric,
+            externalLyrics: downloaded?.externalLyrics.length
+              ? downloaded.externalLyrics
+              : (metadata.externalLyrics ?? []),
+          },
+          mediaInfo: {
+            title: options.meta?.title ?? metadata.title,
+            artists:
+              options.meta?.artists ?? (metadata.artist ? [{ name: metadata.artist }] : undefined),
+            album: options.meta?.album ?? (metadata.album ? { name: metadata.album } : undefined),
+            cover: meta?.cover,
+            coverOriginal: downloaded?.coverPath
+              ? convertFileSrc(downloaded.coverPath)
+              : meta?.coverOriginal,
+            duration: value.duration || options.meta?.duration || metadata.duration || 0,
+            quality,
+          },
+        },
+      };
+    } catch (error) {
+      if (transitionId) {
+        console.warn("[native-audio] 无缝接续未完成，保留普通切歌", error);
+        return { success: false };
+      }
+      console.error("[native-audio] load-failed", { sourceType }, error);
+      if (current === generation) {
+        status = { ...status, state: "idle" };
+        mobileMediaSession.setTrack(null);
+      }
+      return { success: false, error: String(error) };
+    }
+  };
+
   return {
     ...fallback,
     setFadeDuration: (fadeDuration) => configureProcessing({ fadeDuration }),
@@ -182,128 +343,37 @@ export const createNativePlayer = (fallback: PlayerApi): PlayerApi => {
         return { success: false, error: String(error) };
       }
     },
-    load: async (source, options = {}): Promise<IpcResponse<LoadResult>> => {
-      const current = ++generation;
-      const playbackSource = neteaseCdnUrl(source);
-      const sourceType = /^(https?):/i.test(source)
-        ? "http"
-        : source.startsWith("content:")
-          ? "content"
-          : source.startsWith("file:")
-            ? "file"
-            : "path";
-      console.info("[native-audio] load-start", {
-        sourceType,
-        autoPlay: options.autoPlay !== false,
-      });
-      try {
-        await initialize();
-        const downloaded = options.meta
-          ? await findDownloadMedia(options.meta).catch(() => null)
-          : await readDownloadMedia(playbackSource).catch(() => null);
-        if (current !== generation) return { success: false, error: "已切换歌曲" };
-        const baseMeta = options.meta ?? downloaded?.track;
-        const meta =
-          baseMeta && downloaded?.coverPath
-            ? {
-                ...baseMeta,
-                cover: convertFileSrc(downloaded.coverPath),
-                coverOriginal: downloadFileUrl(downloaded.coverPath),
-              }
-            : baseMeta;
-        if (import.meta.env.VITE_MOBILE_TARGET !== "android" && !isAndroid) {
-          await invoke("plugin:native-audio|siri", {
-            request: JSON.stringify({ action: "interrupt" }),
-          });
-          // 等待 Siri 交还播放控制期间，用户可能已切换到另一首歌
-          if (current !== generation) return { success: false, error: "已切换歌曲" };
-        }
-        const value = await invoke<PlayerStatus>("plugin:native-audio|load", {
-          source: downloaded ? downloadFileUrl(downloaded.audioPath) : playbackSource,
-          autoPlay: options.autoPlay !== false,
-          trackId: options.meta ? `${options.meta.source}:${options.meta.id}` : null,
-        });
-        if (current !== generation) return { success: false, error: "已切换歌曲" };
-        cover = meta?.coverOriginal ?? meta?.cover ?? null;
-        mobileMediaSession.setTrack(meta ?? null);
-        update(value);
-        if (options.startPosition && options.startPosition > 0) {
-          const seek = await control("seek", options.startPosition);
-          if (!seek.success) console.warn("[native-audio] 恢复进度失败", seek.error);
-        }
-        console.info("[native-audio] load-ready", { sourceType, duration: value.duration });
-        const quality = options.meta?.quality ?? {
-          sampleRate: 0,
-          channels: 2,
-          bitsPerSample: 0,
-          bitRate: 0,
-          codec: "Audio",
-        };
-        const metadata: {
-          title?: string;
-          artist?: string;
-          album?: string;
-          duration?: number;
-          embeddedLyric?: string;
-          externalLyrics?: {
-            format: import("@shared/types/lyrics").LyricFormat;
-            path: string;
-          }[];
-        } =
-          options.meta?.source === "local"
-            ? await invoke<{
-                title?: string;
-                artist?: string;
-                album?: string;
-                duration?: number;
-                embeddedLyric?: string;
-                externalLyrics?: {
-                  format: import("@shared/types/lyrics").LyricFormat;
-                  path: string;
-                }[];
-              }>("plugin:native-audio|read_metadata", {
-                source: playbackSource,
-                autoPlay: false,
-                trackId: null,
-              }).catch(() => ({}))
-            : {};
-        if (current !== generation) return { success: false, error: "已切换歌曲" };
-        return {
-          success: true,
-          data: {
-            generation: current,
-            detail: {
-              quality,
-              downloaded: Boolean(downloaded),
-              embeddedLyric: metadata.embeddedLyric,
-              externalLyrics: downloaded?.externalLyrics.length
-                ? downloaded.externalLyrics
-                : (metadata.externalLyrics ?? []),
-            },
-            mediaInfo: {
-              title: options.meta?.title ?? metadata.title,
-              artists:
-                options.meta?.artists ??
-                (metadata.artist ? [{ name: metadata.artist }] : undefined),
-              album: options.meta?.album ?? (metadata.album ? { name: metadata.album } : undefined),
-              cover: meta?.cover,
-              coverOriginal: downloaded?.coverPath
-                ? convertFileSrc(downloaded.coverPath)
-                : meta?.coverOriginal,
-              duration: value.duration || options.meta?.duration || metadata.duration || 0,
-              quality,
-            },
+    load: (source, options) => openTrack(source, options),
+    ...(isAndroid || import.meta.env.VITE_MOBILE_TARGET === "android"
+      ? {}
+      : ({
+          /** 原生队列只接收完整的本地文件，CUE 区间沿用普通切歌 */
+          prepareNext: async (id, source, startMs, _preference, options) => {
+            if (
+              currentIsCue ||
+              options?.mode !== "gapless" ||
+              (startMs ?? 0) !== 0 ||
+              options.endMs != null ||
+              !/^(?:file:\/\/|\/)/i.test(source)
+            )
+              return { ready: false };
+            await initialize();
+            return invoke<{ ready: boolean }>("plugin:native-audio|gapless", {
+              action: "prepare",
+              id,
+              source,
+            });
           },
-        };
-      } catch (error) {
-        console.error("[native-audio] load-failed", { sourceType }, error);
-        if (current === generation) {
-          status = { ...status, state: "idle" };
-          mobileMediaSession.setTrack(null);
-        }
-        return { success: false, error: String(error) };
-      }
-    },
+          /** 按槽位标识撤回未提交的交接 */
+          cancelPrepared: (id) =>
+            invoke<void>("plugin:native-audio|gapless", { action: "cancel", id }),
+          /** 等待曲尾真正切换后再采纳原生进度 */
+          transitionPrepared: async (id, source, _remainingMs, _preference, options, mode) => {
+            if (currentIsCue || mode !== "gapless" || !options.meta || options.autoPlay === false)
+              return { success: false };
+            return openTrack(source, options, id);
+          },
+        } satisfies Pick<PlayerApi, "prepareNext" | "cancelPrepared" | "transitionPrepared">)),
     play: () => control("play"),
     syncLikeState: (liked, supported) => mobileMediaSession.setLikeState(liked, supported),
     pause: () => control("pause"),

@@ -1,7 +1,7 @@
 import { useSettingsStore } from "@/stores/settings";
 import type { SettingCategory } from "@/types/settings-schema";
 import DeviceSelector from "@/components/settings/custom/DeviceSelector.vue";
-import { isMobile, isWin } from "@/utils/config";
+import { isIOS, isMobile, isWin } from "@/utils/config";
 import IconLucidePlay from "~icons/lucide/play";
 import { getActiveDeviceId } from "@/core/player";
 import { setDeviceVolume } from "@/services/deviceVolume";
@@ -103,7 +103,7 @@ const playerCategory: SettingCategory = {
           defaultValue: false,
         },
         {
-          key: "preloadNextTrack",
+          key: isIOS ? "gapless" : "preloadNextTrack",
           type: "switch",
           binding: { store: "settings", path: "player.preloadNextTrack" },
           defaultValue: false,
@@ -122,6 +122,7 @@ const playerCategory: SettingCategory = {
               return;
             }
             const settings = useSettingsStore();
+            if (isIOS) settings.player.transitionMode = "none";
             await settings.setSystem("cache.songCache.enabled", true);
             await settings.setSystem("cache.songCache.cacheStreaming", true);
           },
@@ -198,6 +199,7 @@ const playerCategory: SettingCategory = {
       items: [
         {
           key: "vocalSeparationEnabled",
+          descriptionKey: isIOS ? "settings.vocalSeparationEnabled.iosDescription" : undefined,
           type: "switch",
           binding: { store: "settings", path: "system.system.vocalSeparationEnabled" },
           defaultValue: false,
@@ -212,6 +214,7 @@ const playerCategory: SettingCategory = {
           children: [
             {
               key: "vocalSeparationModel",
+              descriptionKey: isIOS ? "settings.vocalSeparationModel.iosDescription" : undefined,
               type: "custom",
               component: VocalSeparationModel,
               visible: () => useSettingsStore().system.system.vocalSeparationEnabled,
@@ -308,10 +311,12 @@ const playerCategory: SettingCategory = {
   ],
 };
 
-// 移动端由系统音频引擎接管输出，不提供桌面原生组件
+// iOS 接入本地分离模型，无缝接续沿用预载开关，不开放桌面混音模式
 if (isMobile) {
   playerCategory.sections = playerCategory.sections?.filter(
-    (section) => !["playbackTransition", "vocalBalance", "device"].includes(section.id),
+    (section) =>
+      !["playbackTransition", "device"].includes(section.id) &&
+      (isIOS || section.id !== "vocalBalance"),
   );
 }
 

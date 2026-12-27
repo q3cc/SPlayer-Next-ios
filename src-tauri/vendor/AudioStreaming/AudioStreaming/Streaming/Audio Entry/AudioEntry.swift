@@ -20,6 +20,10 @@ class AudioEntry {
     weak var delegate: AudioStreamSourceDelegate?
 
     let id: AudioEntryId
+    // 由解码与渲染线程在持有 entry.lock 时访问
+    var pcmStream = UUID()
+    var pcmOrigin: Int?
+    let discarded = Atomic<Bool>(false)
 
     /// The sample rate from the `audioStreamFormat`
     var sampleRate: Float
@@ -64,6 +68,7 @@ class AudioEntry {
     }
 
     private let source: CoreAudioStreamSource
+    var localURL: URL? { (source as? FileAudioSource)?.url }
     private let outputAudioFormat: AVAudioFormat
 
     init(source: CoreAudioStreamSource, entryId: AudioEntryId, outputAudioFormat: AVAudioFormat) {
@@ -100,6 +105,8 @@ class AudioEntry {
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
+        pcmStream = UUID()
+        pcmOrigin = nil
         framesState.played = 0
         framesState.queued = 0
         framesState.lastFrameQueued = -1

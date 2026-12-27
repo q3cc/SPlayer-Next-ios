@@ -16,7 +16,10 @@ const { files, meta, fetchWithProxy, writeFile, remove } = vi.hoisted(() => {
       clear: vi.fn(async () => values.clear()),
     },
     fetchWithProxy: vi.fn(),
-    writeFile: vi.fn(async (path: string, data: Uint8Array) => files.set(path, data)),
+    writeFile: vi.fn(async (path: string, data: Uint8Array, options?: { append?: boolean }) => {
+      const prior = options?.append ? files.get(path) : undefined;
+      files.set(path, prior ? new Uint8Array([...prior, ...data]) : data.slice());
+    }),
     remove: vi.fn(async (path: string) => files.delete(path)),
   };
 });
@@ -31,6 +34,10 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
   exists: async (path: string) => files.has(path),
   mkdir: vi.fn(),
   remove,
+  rename: async (from: string, to: string) => {
+    files.set(to, files.get(from)!);
+    files.delete(from);
+  },
   writeFile,
 }));
 vi.mock("./shims/proxy", () => ({ fetchWithProxy }));
@@ -74,4 +81,45 @@ it("iOS 歌曲缓存写入 AppCache 并返回原生播放器可读取的文件 U
   await mobileCache.clear("songs");
   expect(remove).toHaveBeenCalledOnce();
   expect(files.size).toBe(0);
+});
+
+it("无损预载分块写盘，不把整首音频拼进 WebView 内存", async () => {
+  const input = new Uint8Array(550000);
+  input.set([102, 76, 97, 67]);
+  input[262144] = 19;
+  input[input.length - 1] = 21;
+  const response = new Response(input);
+  const full = vi.spyOn(response, "arrayBuffer");
+  fetchWithProxy.mockResolvedValue(response);
+  const { mobileCache } = await import("./cache");
+  const url = await mobileCache.song.fetch(
+    "test:stream",
+    "local",
+    "https://example.com/file",
+    "slot",
+  );
+  expect(full).not.toHaveBeenCalled();
+  expect(writeFile).toHaveBeenCalledTimes(3);
+  expect(writeFile.mock.calls.every(([, chunk]) => chunk.byteLength <= 262144)).toBe(true);
+  expect(url).toMatch(/\.flac$/);
+  const result = files.get(url!.slice(7))!;
+  expect([result.length, result[262144], result.at(-1)]).toEqual([550000, 19, 21]);
+  expect([...files.keys()].some((key) => key.endsWith(".part"))).toBe(false);
+});
+
+it("过期预读撤回不影响新一代，取消后没有半首缓存", async () => {
+  const { mobileCache, cancelMobilePreload } = await import("./cache");
+  const response = new Response(new Uint8Array(300000));
+  fetchWithProxy.mockResolvedValue(response);
+  writeFile.mockImplementationOnce(async (path, chunk) => {
+    files.set(path, chunk);
+    cancelMobilePreload("old");
+    expect(fetchWithProxy.mock.calls[0][1].signal.aborted).toBe(false);
+    cancelMobilePreload("new");
+  });
+  expect(
+    await mobileCache.song.fetch("test:cancel", "local", "https://example.com/file", "new"),
+  ).toBeNull();
+  expect(files.size).toBe(0);
+  expect(meta.setItem).not.toHaveBeenCalled();
 });

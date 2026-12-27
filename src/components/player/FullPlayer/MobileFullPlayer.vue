@@ -21,7 +21,7 @@ import AirPlayControl from "@/components/player/AirPlayControl.vue";
 import PlaylistPickerDialog from "@/components/modals/PlaylistPickerDialog.vue";
 import { useWindowControls } from "@/composables/useWindowControls";
 import * as player from "@/core/player";
-import { isMobile } from "@/utils/config";
+import { isIOS, isMobile } from "@/utils/config";
 import IconFavorite from "~icons/material-symbols/favorite-rounded";
 import IconFavoriteOutline from "~icons/material-symbols/favorite-outline-rounded";
 import IconLucideListPlus from "~icons/lucide/list-plus";
@@ -341,6 +341,18 @@ const showComments = (): void => {
               <template #icon><IconLucideTextQuote /></template>
             </SButton>
           </div>
+          <SButton
+            v-if="useMobileLayout && isIOS && settings.system.system.vocalSeparationEnabled"
+            class="app-no-drag"
+            type="cover"
+            variant="ghost"
+            circle
+            :size="44"
+            :aria-label="t('settings.section.vocalBalance')"
+            @click="status.vocalBalanceOpen = true"
+          >
+            <template #icon><IconLucideMic /></template>
+          </SButton>
           <div v-if="!useMobileLayout && !isMobile" class="app-no-drag flex items-center gap-3">
             <SButton type="cover" variant="ghost" circle :size="40" @click="toggleFullscreen">
               <template #icon>
