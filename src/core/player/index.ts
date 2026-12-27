@@ -113,29 +113,40 @@ const MAX_CONSECUTIVE_FAILURES = 5;
 const SKIP_ON_ERROR_DELAY_MS = 1000;
 
 /**
- * 单曲级失败兜底
- * 达到连续失败上限 / 队列长度则交 onQueueEnded 停下
- * @param myToken - 调用方进入失败路径时的 token 快照
- * @param autoPlay - 跳曲后是否自动播放
+ * 仅依据音源返回的明确限制提示用户，有会员标记的歌曲仍可能正常播放
+ * @param error - 音源解析或加载错误码
  */
-const skipOnFailure = async (myToken: number, autoPlay = true): Promise<void> => {
-  consecutiveFailures++;
-  if (
-    consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
-    (!useStatusStore().fmMode && consecutiveFailures >= queue.queueLength.value)
-  ) {
-    const reachedMax = consecutiveFailures >= MAX_CONSECUTIVE_FAILURES;
+const isPlaybackRestriction = (error?: string): boolean =>
+  error === ErrorCode.NETEASE_VIP_REQUIRED || error === ErrorCode.NETEASE_TRIAL_DISABLED;
+
+/**
+ * 单曲失败时跳曲，同一轮自动跳曲只提示一次会员或试听限制
+ * @param myToken - 调用方进入失败路径时的 token 快照
+ * @param error - 所有可用音源都失败后的错误码
+ * @param autoPlay - 跳曲后是否自动播放
+ * @param restrictionReported - 本轮跳曲是否已经提示过播放限制
+ */
+const skipOnFailure = async (
+  myToken: number,
+  error: string,
+  autoPlay = true,
+  restrictionReported = false,
+): Promise<void> => {
+  if (!restrictionReported && isPlaybackRestriction(error)) {
+    handleError(error);
+    restrictionReported = true;
+  }
+  const reachedMax = ++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES;
+  if (reachedMax || (!useStatusStore().fmMode && consecutiveFailures >= queue.queueLength.value)) {
     consecutiveFailures = 0;
-    await onQueueEnded();
-    if (reachedMax) {
-      handleError(ErrorCode.MAX_CONSECUTIVE_FAILURES);
-    } else {
-      handleError(ErrorCode.PLAYBACK_FAILED);
+    if (!restrictionReported) {
+      handleError(reachedMax ? ErrorCode.MAX_CONSECUTIVE_FAILURES : ErrorCode.PLAYBACK_FAILED);
     }
+    await onQueueEnded("failed");
     return;
   }
   setTimeout(() => {
-    if (myToken === trackToken) nextTrack(playRequested ?? autoPlay);
+    if (myToken === trackToken) void advanceQueue(playRequested ?? autoPlay, restrictionReported);
   }, SKIP_ON_ERROR_DELAY_MS);
 };
 
@@ -369,7 +380,11 @@ const loadTrackSourceWithFallback = async (
       }));
     initial = undefined;
     if (token !== trackToken) return { status: "cancelled" };
-    if (!resolved) return lastFailure ?? { status: "unresolved", error: resolutionError };
+    if (!resolved) {
+      // 本地文件失效后，在线音源的明确限制比之前的加载错误更有帮助
+      if (lastFailure && !isPlaybackRestriction(resolutionError)) return lastFailure;
+      return { status: lastFailure ? "failed" : "unresolved", error: resolutionError };
+    }
     const result = await load(resolved.source, playRequested ?? true, track, {
       ...options,
       resolved,
@@ -411,13 +426,13 @@ const loadTrackSourceWithFallback = async (
  * @param track - 要播放的 Track，为 null 时忽略
  * @param context - 本次播放的来源上下文
  * @param autoPlay - 是否自动播放，暂停态恢复（如源失效跳曲）时传 false，全程不发声
- * @param options - 可选的预载交接、重播标记和播放起点
+ * @param options - 预载交接、重播标记、播放起点和本轮跳曲的提示状态
  */
 const loadTrack = async (
   track: Track | null,
   context?: PlaybackContext,
   autoPlay = true,
-  options: LoadRuntimeOptions & { restart?: boolean } = {},
+  options: LoadRuntimeOptions & { restart?: boolean; restrictionReported?: boolean } = {},
 ): Promise<void> => {
   if (!track) return;
   // 跳过指定关键词歌曲
@@ -427,7 +442,7 @@ const loadTrack = async (
     (settings.preset.skipKeywordsSongs &&
       shouldSkipKeywordTrack(track, settings.preset.skipTrackKeywords))
   ) {
-    await nextTrack(autoPlay);
+    await advanceQueue(autoPlay, options.restrictionReported);
     return;
   }
   const myToken = invalidatePlaybackOperation();
@@ -461,14 +476,14 @@ const loadTrack = async (
       scheduleNextTrackPreload();
       return;
     }
+    status.currentSource = null;
     if (loaded.status === "unresolved") {
-      status.currentSource = null;
       status.state = "idle";
       void window.api.player.stop();
       useMediaStore().setLyric(null, null);
     }
     if (loaded.error && !restart && isSkippableError(loaded.error)) {
-      await skipOnFailure(myToken, autoPlay);
+      await skipOnFailure(myToken, loaded.error, autoPlay, options.restrictionReported);
     } else if (loaded.error) {
       handleError(loaded.error);
     }
@@ -614,7 +629,7 @@ export const recoverFromSourceFailure = async (
     wasPlaying &&
     isSkippableError(error)
   ) {
-    await skipOnFailure(trackToken);
+    await skipOnFailure(trackToken, error);
   } else {
     handleError(error === ErrorCode.MEDIA_URL_EXPIRED ? ErrorCode.PLAYBACK_FAILED : error);
   }
@@ -1063,12 +1078,19 @@ export const dislikeFmTrack = async (): Promise<void> => {
  * 播放下一首
  * @param autoPlay - 是否自动播放
  */
-export const nextTrack = async (autoPlay = true): Promise<void> => {
+export const nextTrack = (autoPlay = true): Promise<void> => advanceQueue(autoPlay);
+
+/**
+ * 前进到下一曲，仅自动跳曲继承本轮的提示状态
+ * @param autoPlay - 加载后是否播放
+ * @param restrictionReported - 本轮跳曲是否已经提示过播放限制
+ */
+const advanceQueue = async (autoPlay: boolean, restrictionReported = false): Promise<void> => {
   const status = useStatusStore();
   // 私人 FM
   if (status.fmMode) {
     const next = await fm.next();
-    if (next) await loadTrack(next, undefined, autoPlay);
+    if (next) await loadTrack(next, undefined, autoPlay, { restrictionReported });
     return;
   }
   if (queue.queueLength.value === 0) return;
@@ -1084,7 +1106,9 @@ export const nextTrack = async (autoPlay = true): Promise<void> => {
   } else {
     status.playIndex++;
   }
-  await loadTrack(status.currentTrack, status.currentPlaybackContext, autoPlay);
+  await loadTrack(status.currentTrack, status.currentPlaybackContext, autoPlay, {
+    restrictionReported,
+  });
 };
 
 /** 当前曲目是否已提交原生曲目交接 */
@@ -1256,8 +1280,11 @@ export const prevTrack = async (): Promise<void> => {
   await loadTrack(status.currentTrack, status.currentPlaybackContext);
 };
 
-/** 队列播放结束，通知主进程停止并更新状态 */
-const onQueueEnded = async (): Promise<void> => {
+/**
+ * 队列停止时同步播放状态，加载失败的歌曲不能标记为已播完
+ * @param reason - 队列清空或连续播放失败
+ */
+const onQueueEnded = async (reason: "empty" | "failed"): Promise<void> => {
   const token = invalidatePlaybackOperation();
   invalidateNextTrackPreload();
   const status = useStatusStore();
@@ -1268,7 +1295,7 @@ const onQueueEnded = async (): Promise<void> => {
   await window.api.player.stop();
   if (token !== trackToken) return;
   status.state = "stopped";
-  status.position = status.duration;
+  status.position = reason === "failed" ? 0 : status.duration;
 };
 
 /**
@@ -1362,7 +1389,7 @@ export const removeFromQueue = async (index: number): Promise<void> => {
     // 移除的就是当前歌
     if (queue.queueLength.value === 0) {
       status.playIndex = -1;
-      await onQueueEnded();
+      await onQueueEnded("empty");
       return;
     }
     // 索引越界则回到首位

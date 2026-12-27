@@ -128,6 +128,88 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("在线歌曲播放权限提示", () => {
+  const vipTrack: Track = { ...tracks[1]!, fee: 1, duration: 203000 };
+  const vipOnly = { data: [{ url: null, fee: 1 }] };
+  const trialOnly = { data: [{ url: newUrl, fee: 1, freeTrialInfo: { start: 0, end: 30 } }] };
+
+  it.each([
+    ["需要会员", vipOnly, "NETEASE_VIP_REQUIRED"],
+    ["单独购买", { data: [{ url: null, fee: 4 }] }, "NETEASE_VIP_REQUIRED"],
+    ["未开启试听", trialOnly, "NETEASE_TRIAL_DISABLED"],
+  ] as const)("%s 时只提示具体原因并停在起点", async (_, response, error) => {
+    mocks.request.mockResolvedValueOnce(response);
+    await player.playFrom([vipTrack], { startIndex: 0 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(`errors.${error}`);
+    expect(mocks.load).not.toHaveBeenCalled();
+    expect(status.state).toBe("stopped");
+    expect(status.position).toBe(0);
+    expect(playback.getCurrentTime()).toBe(0);
+    expect(status.duration).toBe(vipTrack.duration);
+    expect(status.currentSource).toBeNull();
+  });
+
+  it("点歌时立刻提示，连续跳过受限歌曲后正常播放下一首", async () => {
+    mocks.request.mockResolvedValueOnce(trialOnly).mockResolvedValueOnce(vipOnly);
+    await player.playAtIndex(1);
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith("errors.NETEASE_TRIAL_DISABLED");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(mocks.toast).toHaveBeenCalledOnce();
+    expect(status.state).toBe("playing");
+    expect(status.playIndex).toBe(0);
+    expect(mocks.load).toHaveBeenCalledOnce();
+  });
+
+  it("连续五首受限时只提示一次，手动重试仍可获得新的提示", async () => {
+    const items = Array.from({ length: 6 }, (_, i) => ({ ...vipTrack, id: String(i) }));
+    mocks.request.mockResolvedValue(vipOnly);
+    await player.playFrom(items, { startIndex: 0 });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(mocks.request).toHaveBeenCalledTimes(5);
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith("errors.NETEASE_VIP_REQUIRED");
+    expect(status.state).toBe("stopped");
+    expect(status.position).toBe(0);
+    mocks.request.mockResolvedValueOnce(trialOnly);
+    await player.play();
+    expect(mocks.toast).toHaveBeenCalledTimes(2);
+    expect(mocks.toast).toHaveBeenLastCalledWith("errors.NETEASE_TRIAL_DISABLED");
+  });
+
+  it("有完整播放地址的会员歌曲直接播放，不根据列表标签提示", async () => {
+    mocks.request.mockResolvedValueOnce({ data: [{ url: newUrl, fee: 1 }] });
+    await player.playFrom([vipTrack]);
+    expect(mocks.load).toHaveBeenCalledOnce();
+    expect(status.state).toBe("playing");
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it("下载文件失效后，保留平台明确返回的会员限制", async () => {
+    window.api.download.lookup = async () => "/music/missing.flac";
+    mocks.load.mockResolvedValueOnce({ success: false, error: "FILE_NOT_FOUND" });
+    mocks.request.mockResolvedValueOnce(vipOnly);
+    await player.playFrom([vipTrack]);
+    expect(mocks.load).toHaveBeenCalledOnce();
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith("errors.NETEASE_VIP_REQUIRED");
+    expect(status.currentSource).toBeNull();
+    expect(status.position).toBe(0);
+  });
+
+  it("切歌后迟到的会员限制不会打断新歌或弹出提示", async () => {
+    const response = Promise.withResolvers<unknown>();
+    mocks.request.mockReturnValueOnce(response.promise);
+    const pending = player.playAtIndex(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await player.playAtIndex(2);
+    response.resolve(vipOnly);
+    await pending;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(status.playIndex).toBe(2);
+    expect(status.state).toBe("playing");
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+});
+
 describe("在线歌曲暂停后地址失效恢复", () => {
   it("暂停数小时后恢复，重新获取官方地址并从原进度续播当前歌曲", async () => {
     await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000);
