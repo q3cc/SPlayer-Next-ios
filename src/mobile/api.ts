@@ -27,7 +27,7 @@ import { mobileStats } from "./stats";
 import { mobileMediaSession } from "./mediaSession";
 import { mobileLyricPip } from "./lyricPip";
 import { mobileUpdate } from "./update";
-import { isAndroid } from "./platform";
+import { isAndroid, mobileInstallType, mobilePlatform } from "./platform";
 import { cancelMobilePreload, mobileCache } from "./cache";
 import { mobileVocalBalance, syncVocalSettings } from "./vocalBalance";
 import type { PluginsApi, PluginInfo, PlaybackEventKind } from "@shared/types/plugin";
@@ -396,8 +396,8 @@ const api = {
   player: mobilePlayer,
   vocalBalance: mobileVocalBalance,
   system: {
-    installType: isAndroid ? "apk" : "ipa",
-    platform: isAndroid ? "android" : "ios",
+    installType: mobileInstallType,
+    platform: mobilePlatform,
     osInfo: { type: isAndroid ? "Android" : "iOS", arch: "arm64", release: "" },
     toggleDevTools: async () => undefined,
     showInExplorer: async () => undefined,

@@ -1,17 +1,19 @@
+import { mobileInstallType, mobilePlatform } from "@/mobile/platform";
+
 /** 是否为开发环境 */
 export const isDev = import.meta.env.MODE === "development" || import.meta.env.DEV;
 
-/** 操作系统平台 */
-const platform = window.api?.system?.platform;
+// 移动端分包可能早于 window.api 初始化，平台信息与桥接共用同一构建目标
+const mobileBuild = import.meta.env.MODE === "mobile";
+const platform = mobileBuild ? mobilePlatform : window.api?.system?.platform;
 /** 是否为 Windows 系统 */
-export const isWin = import.meta.env.MODE !== "mobile" && platform === "win32";
+export const isWin = !mobileBuild && platform === "win32";
 /** 是否为 macOS 系统 */
-export const isMac = import.meta.env.MODE !== "mobile" && platform === "darwin";
+export const isMac = !mobileBuild && platform === "darwin";
 /** 是否为 Linux 系统 */
-export const isLinux = import.meta.env.MODE !== "mobile" && platform === "linux";
+export const isLinux = !mobileBuild && platform === "linux";
 /** 是否为移动端 */
-export const isMobile =
-  import.meta.env.MODE === "mobile" || platform === "ios" || platform === "android";
+export const isMobile = mobileBuild || platform === "ios" || platform === "android";
 /** 是否为 iOS / iPadOS */
 export const isIOS = import.meta.env.VITE_MOBILE_TARGET === "android" ? false : platform === "ios";
 /** 是否为 Android */
@@ -22,7 +24,7 @@ export const isAndroid =
 export const APP_VERSION = __APP_VERSION__;
 
 /** 安装类型 */
-export const INSTALL_TYPE = window.api?.system?.installType;
+export const INSTALL_TYPE = mobileBuild ? mobileInstallType : window.api?.system?.installType;
 /** 是否为 AppX 安装 */
 export const IS_APPX = INSTALL_TYPE === "appx";
 /** 仓库地址 */

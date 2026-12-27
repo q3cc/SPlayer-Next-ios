@@ -1,7 +1,7 @@
 import type { UpdateEvent, UpdateMeta, UpdatePhase } from "@shared/types/update";
 import { toast } from "@/composables/useToast";
 import i18n from "@/i18n";
-import { isIOS, isAndroid } from "@/utils/config";
+import { isIOS, isAndroid, isMobile } from "@/utils/config";
 
 const { t } = i18n.global;
 
@@ -130,4 +130,4 @@ export const useMobileUpdateStore = defineStore("update", () => {
   };
 });
 
-export const useUpdateStore = isIOS || isAndroid ? useMobileUpdateStore : useDesktopUpdateStore;
+export const useUpdateStore = isMobile ? useMobileUpdateStore : useDesktopUpdateStore;
