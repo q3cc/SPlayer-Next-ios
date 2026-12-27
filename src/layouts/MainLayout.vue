@@ -4,6 +4,7 @@ import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 import { useOrpheusProtocol } from "@/composables/useOrpheusProtocol";
 import { useExternalFileHandler } from "@/composables/useExternalFileHandler";
+import { cachedViews, getViewCacheKey } from "@/router/viewCache";
 import { useResponsiveLayout } from "@/composables/useResponsiveLayout";
 import { useRouteScrollMemory } from "@/composables/useRouteScrollMemory";
 import { coverTransitionActive, installCoverTransitions } from "@/services/coverTransition";
@@ -47,31 +48,7 @@ const routeTransitionName = computed(() => {
   return transition === "none" ? "" : `route-${transition}`;
 });
 
-/** 详情按路径和服务器隔离实例，列表沿用父路由缓存 */
-const routeKey = computed(() => {
-  const hasParam = route.matched.some((m) => m.path.includes(":"));
-  return hasParam
-    ? `${route.path}:${route.query.serverId ?? ""}`
-    : (route.matched[1]?.path ?? route.path);
-});
-
-/** 需要受控缓存的页面组件白名单 */
-const cachedViews = [
-  "Home",
-  "Library",
-  "Liked",
-  "History",
-  "Download",
-  "Daily",
-  "Favorites",
-  "Cloud",
-  "LocalList",
-  "Folders",
-  "SearchPage",
-  "Artist",
-  "Stats",
-  "StreamingIndex",
-];
+const routeKey = computed(() => getViewCacheKey(route));
 
 const mainContainerRef = shallowRef<HTMLElement | null>(null);
 const { getSavedScrollTop, saveScrollTop } = useRouteScrollMemory("layout");

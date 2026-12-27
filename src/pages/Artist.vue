@@ -111,7 +111,10 @@ const loadArtist = async (): Promise<void> => {
     if (myAbort.signal.aborted) return;
     error.value = err instanceof Error ? err.message : String(err);
   } finally {
-    if (!myAbort.signal.aborted) loading.value = false;
+    if (!myAbort.signal.aborted) {
+      loading.value = false;
+      if (!artist.value && !error.value) error.value = t("artist.unavailable");
+    }
   }
 };
 
@@ -444,7 +447,7 @@ const albumItems = computed<CoverItem[]>(() => {
       <div v-else-if="error" key="error" class="flex-1 flex items-center justify-center px-6">
         <div class="text-center text-red-500/85">
           <IconLucideTriangleAlert class="size-14 mx-auto mb-4 opacity-50" />
-          <div class="text-sm font-medium mb-1">{{ t("search.errorTitle") }}</div>
+          <div class="text-sm font-medium mb-1">{{ t("artist.loadFailed") }}</div>
           <div class="text-xs opacity-80 break-all max-w-xs mb-4">{{ error }}</div>
           <SButton type="primary" variant="secondary" @click="loadArtist">
             <template #icon><IconLucideRefreshCw /></template>

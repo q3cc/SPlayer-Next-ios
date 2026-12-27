@@ -2746,6 +2746,8 @@
     }
   },
   "artist": {
+    "loadFailed": "歌手资料加载失败",
+    "unavailable": "暂时找不到这位歌手的资料，请稍后重试",
     "label": "艺术家",
     "songs": "歌曲",
     "totalArtists": "共 {count} 位",

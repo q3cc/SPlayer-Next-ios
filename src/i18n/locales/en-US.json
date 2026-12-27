@@ -2746,6 +2746,8 @@
     }
   },
   "artist": {
+    "loadFailed": "Could not load artist",
+    "unavailable": "Artist information is unavailable. Please try again later.",
     "label": "Artists",
     "songs": "Songs",
     "totalArtists": "{count} artists",

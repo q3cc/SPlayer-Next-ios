@@ -4,6 +4,8 @@ import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 import { useOrpheusProtocol } from "@/composables/useOrpheusProtocol";
 import { useExternalFileHandler } from "@/composables/useExternalFileHandler";
+import { cachedViews, getViewCacheKey } from "@/router/viewCache";
+import { useRouteScrollMemory } from "@/composables/useRouteScrollMemory";
 import { isIOS, isMobile } from "@/utils/config";
 import PlayerSurface from "@/components/player/PlayerSurface.vue";
 
@@ -28,47 +30,25 @@ const routeTransitionName = computed(() => {
   return transition === "none" ? "" : `route-${transition}`;
 });
 
-/** 路由 key */
-const routeKey = computed(() => {
-  const hasParam = route.matched.some((m) => m.path.includes(":"));
-  return hasParam ? route.path : (route.matched[1]?.path ?? route.path);
-});
-
-/** 需要受控缓存的页面组件白名单 */
-const cachedViews = [
-  "Home",
-  "Library",
-  "Liked",
-  "History",
-  "Download",
-  "Daily",
-  "Favorites",
-  "Cloud",
-  "LocalList",
-  "Folders",
-  "SearchPage",
-  "Stats",
-  "StreamingIndex",
-];
+const routeKey = computed(() => getViewCacheKey(route));
 
 const mainContainerRef = shallowRef<HTMLElement | null>(null);
-const mainScrollMap = new Map<string, number>();
+const { getSavedScrollTop, saveScrollTop } = useRouteScrollMemory("layout");
 
 // 路由离开前记录滚动位置
 watch(
   () => route.fullPath,
   (_newPath, oldPath) => {
     if (oldPath && mainContainerRef.value) {
-      mainScrollMap.set(oldPath, mainContainerRef.value.scrollTop);
+      saveScrollTop(oldPath, mainContainerRef.value.scrollTop);
     }
   },
 );
 
-// 路由切换完成后恢复滚动位置
+/** 路由切换完成后恢复滚动位置 */
 const handleAfterEnter = (): void => {
   if (!mainContainerRef.value) return;
-  const saved = mainScrollMap.get(route.fullPath) ?? 0;
-  mainContainerRef.value.scrollTop = saved;
+  mainContainerRef.value.scrollTop = getSavedScrollTop(route.fullPath);
 };
 
 /** 侧边栏样式 */
