@@ -2,7 +2,7 @@
   "name": "splayer-next",
   "productName": "SPlayer-Next-ios",
   "desktopName": "top.imsyy.splayer_next",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "SPlayer Next for iOS, iPadOS, and Android",
   "type": "module",
   "packageManager": "pnpm@12.15.0",

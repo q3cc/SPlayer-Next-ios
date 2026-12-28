@@ -4002,7 +4002,7 @@ dependencies = [
 
 [[package]]
 name = "splayer-next-mobile"
-version = "2.2.1"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "axum",
