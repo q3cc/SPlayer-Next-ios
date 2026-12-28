@@ -388,3 +388,44 @@ it("损坏的压缩内容或超限脚本不会安装或启动线程", async () =
   expect(await mobilePlugins.list()).toEqual([]);
   expect(TestWorker.instances).toHaveLength(0);
 });
+
+it("启动持续失败时按 2、8、30 秒退避，重试三次后显示错误", async () => {
+  vi.useFakeTimers();
+  const { installMobilePlugin, mobilePlugins } = await import("./index");
+  await installMobilePlugin(source.slice(0, source.indexOf("splayer.register")) + "void 0;");
+  const error = { message: "Worker 启动失败", preventDefault: vi.fn() };
+  for (const [index, delay] of [2000, 8000, 30000].entries()) {
+    const current = TestWorker.instances[index];
+    current.onerror?.(error);
+    expect(current.terminated).toBe(true);
+    expect((await mobilePlugins.list())[0].status.state).toBe("loading");
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(TestWorker.instances).toHaveLength(index + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(TestWorker.instances).toHaveLength(index + 2);
+  }
+  TestWorker.instances[3].onerror?.(error);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(TestWorker.instances).toHaveLength(4);
+  expect((await mobilePlugins.list())[0].status).toMatchObject({
+    state: "error",
+    error: { message: error.message },
+  });
+});
+
+it("手动重新启用时取消旧的重试，并忽略旧线程迟到的错误", async () => {
+  vi.useFakeTimers();
+  const { installMobilePlugin, mobilePlugins } = await import("./index");
+  await installMobilePlugin(source);
+  const first = TestWorker.instances[0];
+  const error = { message: "旧线程出错", preventDefault: vi.fn() };
+  first.onerror?.(error);
+  await mobilePlugins.setEnabled("test.source", false);
+  await mobilePlugins.setEnabled("test.source", true);
+  await vi.advanceTimersByTimeAsync(0);
+  first.onerror?.(error);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(TestWorker.instances).toHaveLength(2);
+  expect(TestWorker.instances[1].terminated).toBe(false);
+  expect((await mobilePlugins.list())[0].status.state).toBe("ready");
+});

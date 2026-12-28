@@ -61,7 +61,7 @@ const records = new Map<string, PluginInfo>();
 const runtimes = new Map<string, Runtime>();
 const listeners = new Set<(info: PluginInfo) => void>();
 const MAX_PLUGINS = 16;
-const MAX_RESTART_ATTEMPTS = 3;
+const restartTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const RESTART_DELAYS = [2_000, 8_000, 30_000] as const;
 let initialization: Promise<void> | undefined;
 let sequence = 0;
@@ -84,8 +84,13 @@ const loadPermissions = (info: PluginInfo): void => {
 const announce = (info: PluginInfo): void =>
   listeners.forEach((listener) => listener(structuredClone(info)));
 
-/** 终止线程时同步拒绝调用并取消网络请求，避免禁用后继续活动。 */
+/** 终止线程和待执行的重试，避免禁用或替换插件后旧线程重新启动 */
 const stop = (id: string, error = new Error("插件已停止")): void => {
+  const retry = restartTimers.get(id);
+  if (retry !== undefined) {
+    clearTimeout(retry);
+    restartTimers.delete(id);
+  }
   const runtime = runtimes.get(id);
   if (!runtime) return;
   runtimes.delete(id);
@@ -190,8 +195,11 @@ const hostCall = async (
   }
 };
 
-/** 每个已安装插件最多一个线程；状态表由安装数量上限约束。 */
-const start = (info: PluginInfo, source: string): Runtime => {
+/**
+ * 为已启用的插件启动唯一线程，仅在收到 ready 后清零自动重试次数
+ * @param restartAttempts - 本次启动前已执行的自动重试次数
+ */
+const start = (info: PluginInfo, source: string, restartAttempts = 0): Runtime => {
   const id = info.manifest.id;
   stop(id);
   info.status = { state: "loading" };
@@ -203,7 +211,7 @@ const start = (info: PluginInfo, source: string): Runtime => {
     registration: {},
     pending: new Map(),
     requests: new Set(),
-    restartAttempts: 0,
+    restartAttempts,
   };
   runtimes.set(id, runtime);
   runtime.ready = new Promise<void>((resolve, reject) => {
@@ -220,16 +228,20 @@ const start = (info: PluginInfo, source: string): Runtime => {
   };
   worker.onerror = (event) => {
     event.preventDefault();
+    if (runtimes.get(id) !== runtime) return;
     const error = new Error(event.message || "插件运行失败");
-    if (info.enabled && runtime.restartAttempts < MAX_RESTART_ATTEMPTS) {
-      runtime.restartAttempts += 1;
+    const delay = RESTART_DELAYS[runtime.restartAttempts];
+    if (info.enabled && delay !== undefined) {
       stop(id, error);
       info.status = { state: "loading" };
-      announce(info);
-      const delay = RESTART_DELAYS[runtime.restartAttempts - 1] ?? RESTART_DELAYS[2];
-      setTimeout(() => {
-        if (records.get(id) === info && info.enabled) start(info, runtime.source);
+      const { source: script, restartAttempts: attempts } = runtime;
+      const retry = setTimeout(() => {
+        if (restartTimers.get(id) !== retry) return;
+        restartTimers.delete(id);
+        if (records.get(id) === info && info.enabled) start(info, script, attempts + 1);
       }, delay);
+      restartTimers.set(id, retry);
+      announce(info);
       return;
     }
     fail(error);

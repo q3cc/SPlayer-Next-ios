@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { runInNewContext } from "node:vm";
 
 const dist = path.resolve("dist-mobile");
 const indexPath = path.join(dist, "index.html");
@@ -22,6 +23,26 @@ const scripts = fs
   .map((name) => path.join(assetsPath, name));
 
 if (scripts.length < 2) fail("移动 bundle 未分包，可能再次阻塞 iPad 主线程");
+
+// 只启动项目打包的宿主，不加载第三方插件，避免 Node 全局变量掩盖 Worker 缺失的依赖
+const pluginWorker =
+  scripts.find((file) => /^worker-[\w-]+\.js$/.test(path.basename(file))) ??
+  fail("未找到移动端插件 Worker");
+let hostReady = false;
+try {
+  runInNewContext(
+    "globalThis.self = globalThis;\n" + fs.readFileSync(pluginWorker, "utf8"),
+    {
+      postMessage: (message: { kind?: string }) => {
+        if (message.kind === "hostReady") hostReady = true;
+      },
+    },
+    { filename: pluginWorker, timeout: 5000 },
+  );
+} catch (error) {
+  fail("移动端插件 Worker 启动失败，" + String(error));
+}
+if (!hostReady) fail("移动端插件 Worker 未发送 hostReady");
 
 const html = fs.readFileSync(indexPath, "utf8");
 const javascript = scripts.map((file) => fs.readFileSync(file, "utf8")).join("\n");

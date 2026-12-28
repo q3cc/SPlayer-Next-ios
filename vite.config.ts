@@ -47,6 +47,16 @@ export default defineConfig(({ mode }) => ({
     rollupOptions: { input: resolve(__dirname, "index.html") },
   },
   worker: {
+    // Vite 单独打包 Worker，主构建的全局变量注入不会传递到这里
+    rolldownOptions: {
+      transform: {
+        inject: {
+          Buffer: "vite-plugin-node-polyfills/shims/buffer",
+          global: "vite-plugin-node-polyfills/shims/global",
+          process: "vite-plugin-node-polyfills/shims/process",
+        },
+      },
+    },
     plugins: () => [
       nodePolyfills({
         include: ["buffer", "crypto", "stream", "util", "events", "process", "zlib"],
