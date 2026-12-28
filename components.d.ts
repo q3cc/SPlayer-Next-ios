@@ -175,6 +175,7 @@ declare module 'vue' {
     IconLucideShuffle: typeof import('~icons/lucide/shuffle')['default']
     IconLucideSkipBack: typeof import('~icons/lucide/skip-back')['default']
     IconLucideSkipForward: typeof import('~icons/lucide/skip-forward')['default']
+    IconLucideSlidersHorizontal: typeof import('~icons/lucide/sliders-horizontal')['default']
     IconLucideSquarePen: typeof import('~icons/lucide/square-pen')['default']
     IconLucideTextQuote: typeof import('~icons/lucide/text-quote')['default']
     IconLucideThumbsUp: typeof import('~icons/lucide/thumbs-up')['default']
