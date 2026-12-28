@@ -462,6 +462,8 @@
     "title": "Search",
     "plugins": "Plugins",
     "pluginSource": "Select source",
+    "lxCatalog": "Catalog from {platform}",
+    "enableLx": "Enable a source in Manage sources or import an LX script to get started.",
     "titleSuffix": "search results",
     "emptyKeyword": "Type a keyword to start searching",
     "noResults": "No matching results",

@@ -10,13 +10,7 @@ import { resolveQQMusicUrl } from "@/apis/song/qqmusic";
 import { resolveKugouUrl } from "@/apis/song/kugou";
 import { ErrorCode } from "@shared/types/errors";
 import { handleError } from "@/utils/errors";
-
-/** 在线平台 source → 插件 source key */
-const PLATFORM_TO_PLUGIN_SOURCE: Record<Platform, string> = {
-  netease: "wy",
-  qqmusic: "tx",
-  kugou: "kg",
-};
+import { PLATFORM_TO_PLUGIN_SOURCE, pluginMusicInfo } from "@/utils/pluginSource";
 
 /** 解析选项 */
 export interface ResolveTrackSourceOptions {
@@ -105,7 +99,13 @@ export const resolveByPlugin = async (
         pluginId: origin.pluginId,
         source: origin.source,
         quality,
-        musicInfo: { ...origin.musicInfo, songmid: origin.musicInfo.id },
+        musicInfo: {
+          ...origin.musicInfo,
+          songmid:
+            typeof origin.musicInfo.songmid === "string" && origin.musicInfo.songmid.trim()
+              ? origin.musicInfo.songmid
+              : origin.musicInfo.id,
+        },
       });
       const current = plugins.list.find((info) => info.manifest.id === origin.pluginId);
       if (
@@ -147,39 +147,7 @@ export const resolveByPlugin = async (
     const bi = priority.indexOf(b.manifest.id);
     return (ai < 0 ? Number.MAX_SAFE_INTEGER : ai) - (bi < 0 ? Number.MAX_SAFE_INTEGER : bi);
   });
-  // 补齐 id / songmid / songId / hash / albumId 等字段
-  const totalSec = track.duration > 0 ? Math.round(track.duration / 1000) : 0;
-  const interval =
-    totalSec > 0
-      ? `${Math.floor(totalSec / 60)
-          .toString()
-          .padStart(2, "0")}:${(totalSec % 60).toString().padStart(2, "0")}`
-      : null;
-  const singer = track.artists.map((artist) => artist.name).join("/");
-  const songId = track.id;
-  const isHash =
-    typeof songId === "string" && songId.length === 32 && /^[0-9a-fA-F]{32}$/.test(songId);
-  const hash = isHash || track.source === "kugou" ? songId : undefined;
-  const musicInfo = {
-    id: songId,
-    songmid: songId,
-    songId,
-    name: track.title,
-    singer,
-    source: pluginSource,
-    interval,
-    img: track.cover ?? null,
-    ...(hash ? { hash } : {}),
-    albumId: track.album?.id ?? "",
-    albumName: track.album?.name ?? "",
-    meta: {
-      songId,
-      albumName: track.album?.name ?? "",
-      albumId: track.album?.id ?? "",
-      picUrl: track.cover ?? null,
-      ...(hash ? { hash } : {}),
-    },
-  };
+  const musicInfo = pluginMusicInfo(track, pluginSource);
   for (const plugin of candidates) {
     try {
       const res = await window.api.plugins.resolveUrl({

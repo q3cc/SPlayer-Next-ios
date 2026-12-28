@@ -6,6 +6,7 @@ import { ALL_PLATFORMS, PLATFORM_SHORT_NAME, type Platform } from "@shared/types
 import type { CoverItem } from "@/types/artist";
 import { searchSongs, searchAlbums, searchArtists, searchPlaylists } from "@/apis/search";
 import { useStatusStore } from "@/stores/status";
+import { pluginSearchSources, PLATFORM_TO_PLUGIN_SOURCE } from "@/utils/pluginSource";
 import { usePluginsStore } from "@/stores/plugins";
 import { navigateToAlbum, navigateToArtist, navigateToPlaylist } from "@/utils/navigate";
 
@@ -34,37 +35,18 @@ const tabs = computed(() => [
   { key: "playlists", label: t("search.tabs.playlists") },
 ]);
 
-const platformTabs = computed(() => [
-  ...ALL_PLATFORMS.map((key) => ({ key, label: PLATFORM_SHORT_NAME[key] })),
-  ...(pluginSources.value.length ? [{ key: "plugin", label: t("search.plugins") }] : []),
-]);
-const pluginSources = computed(() => {
-  const sources = plugins.list.flatMap((info) => {
-    if (!info.enabled || info.status.state !== "ready") return [];
-    return Object.entries(info.status.sources)
-      .filter(([, capability]) => capability.actions.includes("musicSearch"))
-      .map(([source, capability]) => ({
-        value: JSON.stringify([info.manifest.id, source]),
-        label:
-          capability.name === info.manifest.name
-            ? capability.name
-            : `${capability.name} · ${info.manifest.name}`,
-        pluginId: info.manifest.id,
-        source,
-      }));
-  });
-  const labelCounts = new Map<string, number>();
-  for (const source of sources) {
-    labelCounts.set(source.label, (labelCounts.get(source.label) ?? 0) + 1);
-  }
-  return sources.map((source) => ({
-    ...source,
-    label:
-      labelCounts.get(source.label)! > 1
-        ? `${source.label} (${source.pluginId}/${source.source})`
-        : source.label,
-  }));
+const PluginLxManager = defineAsyncComponent(
+  () => import("@/components/settings/custom/PluginLxManager.vue"),
+);
+const managerId = computed(() =>
+  plugins.lxManagers.has("q3cc.lx-manager") ? "q3cc.lx-manager" : undefined,
+);
+const managerOpen = ref(false);
+watch(managerId, (id) => {
+  if (!id) managerOpen.value = false;
 });
+
+const pluginSources = computed(() => pluginSearchSources(plugins.list));
 const pluginSelection = computed(() =>
   typeof route.query.plugin === "string" && typeof route.query.source === "string"
     ? { pluginId: route.query.plugin, source: route.query.source }
@@ -75,28 +57,25 @@ const selectedSource = computed(() =>
     ? JSON.stringify([pluginSelection.value.pluginId, pluginSelection.value.source])
     : "",
 );
-const isPluginTab = computed(
-  () =>
-    pluginSources.value.length > 0 &&
-    (route.query.platform === "plugin" || !!pluginSelection.value),
+// 已选的音源被停用时留在插件页，避免把关键词发送到其他来源
+const isPluginTab = computed(() => route.query.platform === "plugin" || !!pluginSelection.value);
+const hasPluginTab = computed(
+  () => !!managerId.value || pluginSources.value.length > 0 || isPluginTab.value,
 );
+const platformTabs = computed(() => [
+  ...ALL_PLATFORMS.map((key) => ({ key, label: PLATFORM_SHORT_NAME[key] })),
+  ...(hasPluginTab.value ? [{ key: "plugin", label: t("search.plugins") }] : []),
+]);
 const selectedPlatform = computed(() => (isPluginTab.value ? "plugin" : status.searchPlatform));
 const searchSource = computed(() =>
   isPluginTab.value ? selectedSource.value || "plugin" : status.searchPlatform,
 );
-const pluginAvailable = computed(
-  () =>
-    !isPluginTab.value ||
-    !pluginSelection.value ||
-    pluginSources.value.some((source) => source.value === selectedSource.value),
+const activeSource = computed(() =>
+  pluginSources.value.find((item) => item.value === selectedSource.value),
 );
-const sourceOptions = computed(() => {
-  const options: { value: string; label: string }[] = [...pluginSources.value];
-  if (pluginSelection.value && !pluginAvailable.value) {
-    options.push({ value: selectedSource.value, label: pluginSelection.value.source });
-  }
-  return options;
-});
+const pluginAvailable = computed(
+  () => !isPluginTab.value || !pluginSelection.value || !!activeSource.value,
+);
 
 interface TabState<T> {
   items: T[];
@@ -229,7 +208,9 @@ const syncFromRoute = (): void => {
   if (route.name !== "search") return;
   const q = typeof route.query.q === "string" ? route.query.q.trim() : "";
   const tab =
-    typeof route.query.tab === "string" && (TAB_KEYS as readonly string[]).includes(route.query.tab)
+    !isPluginTab.value &&
+    typeof route.query.tab === "string" &&
+    (TAB_KEYS as readonly string[]).includes(route.query.tab)
       ? (route.query.tab as TabKey)
       : "songs";
 
@@ -271,13 +252,17 @@ const onTabSwitch = (key: string): void => {
 const onPlatformSwitch = (key: string): void => {
   const source =
     key === "plugin"
-      ? (pluginSources.value.find((item) => item.value === selectedSource.value) ??
+      ? (activeSource.value ??
+        pluginSources.value.find(
+          (item) => item.source === PLATFORM_TO_PLUGIN_SOURCE[status.searchPlatform],
+        ) ??
         pluginSources.value[0])
       : undefined;
   if (key !== "plugin") status.searchPlatform = key as Platform;
   router.replace({
     query: {
       ...route.query,
+      tab: key === "plugin" ? "songs" : route.query.tab,
       platform: key === "plugin" ? "plugin" : undefined,
       plugin: source?.pluginId,
       source: source?.source,
@@ -295,6 +280,7 @@ const onPluginSourceSwitch = (key: string | number | boolean): void => {
   router.replace({
     query: {
       ...route.query,
+      tab: "songs",
       platform: "plugin",
       plugin: source.pluginId,
       source: source.source,
@@ -356,7 +342,7 @@ const playbackContext = computed<PlaybackContext>(() => ({
         <div class="shrink-0 flex items-center">
           <div
             class="transition-[width] duration-200 ease-out motion-reduce:transition-none"
-            :class="pluginSources.length ? 'w-56' : 'w-40'"
+            :class="hasPluginTab ? 'w-56' : 'w-40'"
           >
             <STabs
               :model-value="selectedPlatform"
@@ -366,25 +352,60 @@ const playbackContext = computed<PlaybackContext>(() => ({
               @update:model-value="onPlatformSwitch"
             />
           </div>
-          <Transition name="plugin-source">
-            <div v-if="isPluginTab" class="ml-2 w-40 shrink-0">
-              <div class="w-40">
-                <SSelect
-                  :model-value="selectedSource"
-                  :options="sourceOptions"
-                  :placeholder="t('search.pluginSource')"
-                  round
-                  @update:model-value="onPluginSourceSwitch"
-                />
-              </div>
-            </div>
-          </Transition>
         </div>
       </div>
-      <STabs :model-value="activeTab" :tabs="tabs" @update:model-value="onTabSwitch" />
+      <div v-if="isPluginTab" class="flex flex-wrap items-center gap-2 pb-1">
+        <div v-if="pluginSources.length" class="min-w-0 flex-1 max-w-64">
+          <SSelect
+            :model-value="activeSource?.value"
+            :options="pluginSources"
+            :placeholder="t('search.pluginSource')"
+            round
+            @update:model-value="onPluginSourceSwitch"
+          />
+        </div>
+        <SButton
+          v-if="managerId"
+          class="shrink-0"
+          variant="secondary"
+          size="small"
+          round
+          @click="managerOpen = true"
+        >
+          <template #icon><IconLucideSlidersHorizontal class="size-4" /></template>
+          {{ t("settings.plugins.lx.manage") }}
+        </SButton>
+        <span
+          v-if="activeSource && activeSource.mode !== 'native'"
+          class="text-xs text-on-surface-variant"
+        >
+          {{ t("search.lxCatalog", { platform: PLATFORM_SHORT_NAME[activeSource.mode] }) }}
+        </span>
+      </div>
+      <STabs v-else :model-value="activeTab" :tabs="tabs" @update:model-value="onTabSwitch" />
+    </div>
+    <PluginLxManager
+      v-if="managerOpen && managerId"
+      :manager-id="managerId"
+      @close="managerOpen = false"
+    />
+    <div
+      v-if="isPluginTab && !activeSource"
+      class="flex-1 flex flex-col items-center justify-center px-6 gap-3 text-center text-on-surface-variant"
+    >
+      <IconLucidePuzzle class="size-12 opacity-35" />
+      <div class="text-sm">
+        {{
+          pluginSources.length
+            ? t("search.pluginSource")
+            : managerId
+              ? t("search.enableLx")
+              : t("errors.NO_PLUGIN_AVAILABLE")
+        }}
+      </div>
     </div>
     <!-- 空关键词 -->
-    <div v-if="!keyword" class="flex-1 flex items-center justify-center">
+    <div v-else-if="!keyword" class="flex-1 flex items-center justify-center">
       <div class="text-center text-on-surface-variant/60">
         <IconLucideSearch class="size-14 mx-auto mb-4 opacity-30" />
         <div class="text-sm">{{ t("search.emptyKeyword") }}</div>
@@ -483,30 +504,3 @@ const playbackContext = computed<PlaybackContext>(() => ({
     </div>
   </div>
 </template>
-
-<style scoped>
-.plugin-source-enter-active,
-.plugin-source-leave-active {
-  overflow: hidden;
-  transition:
-    width 200ms cubic-bezier(0.2, 0, 0, 1),
-    margin-left 200ms cubic-bezier(0.2, 0, 0, 1),
-    opacity 150ms ease-out,
-    transform 200ms cubic-bezier(0.2, 0, 0, 1);
-}
-
-.plugin-source-enter-from,
-.plugin-source-leave-to {
-  width: 0;
-  margin-left: 0;
-  opacity: 0;
-  transform: translateX(4px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .plugin-source-enter-active,
-  .plugin-source-leave-active {
-    transition: none;
-  }
-}
-</style>
