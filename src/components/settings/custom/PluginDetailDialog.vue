@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pluginVersion } from "@/utils/pluginVersion";
 import type { Component } from "vue";
 import type { PluginInfo, PluginGrant } from "@shared/types/plugin";
 import { usePluginsStore } from "@/stores/plugins";
@@ -77,7 +78,9 @@ const setOpen = (value: boolean): void => emit("update:open", value);
       <div class="flex flex-col gap-2">
         <div class="flex items-center gap-2">
           <span class="text-base font-semibold text-on-surface">{{ info.manifest.name }}</span>
-          <STag size="small" round type="default" variant="soft">v{{ info.manifest.version }}</STag>
+          <STag size="small" round type="default" variant="soft">
+            {{ pluginVersion(info.manifest.version) }}
+          </STag>
           <SButton
             v-if="isExternalUrl(info.manifest.homepage)"
             class="ml-auto"

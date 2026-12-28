@@ -225,7 +225,7 @@ export const createPluginRuntime = (
         }
         send({
           kind: "registered",
-          ...(sourceManager && { sourceManager }),
+          ...(sourceManager && { sourceManager, lxPresets: args.lxPresets }),
           pluginId: record.pluginId,
           events: Array.isArray(args.events) ? args.events : [],
           controls: Boolean(args.controls),

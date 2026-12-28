@@ -79,7 +79,7 @@ it.each(["official", "q3cc"])(
     await flushPromises();
     expect(plugins.installFromMarket).toHaveBeenCalledWith(
       fast === "q3cc" ? personal.id : official.id,
-      "1.0.0",
+      fast === "q3cc" ? personal.version : official.version,
       fast,
       fast === "q3cc" ? personal.sha256 : undefined,
     );
@@ -154,5 +154,83 @@ it("管理器预览时不执行，取消和确认分开处理，卸载音源二�
   await click(zhCN.common.confirm);
   expect(plugins.uninstall).toHaveBeenCalledWith(preview.id);
   expect(wrapper.text()).toContain(zhCN.settings.plugins.lx.empty);
+  wrapper.unmount();
+});
+
+it("预置源开关默认关闭，开启时先预览，已启用源直接停用", async () => {
+  const store = usePluginsStore();
+  const manager = {
+    manifest: { id: personal.id },
+    enabled: true,
+    permissions: { ui: true },
+    status: {
+      state: "ready",
+      sourceManager: "lx",
+      lxPresets: [
+        {
+          key: "xinghai",
+          name: "星海",
+          version: "v3.2.23",
+          platforms: ["netease", "qqmusic", "kugou"],
+          sha256: "sample",
+        },
+      ],
+    },
+  } as unknown as PluginInfo;
+  const source = {
+    manifest: {
+      id: "preset.sample",
+      protocol: "lx",
+      lxPreset: { key: "xinghai", sha256: "sample" },
+    },
+    enabled: true,
+    status: { state: "ready", sources: {} },
+  } as unknown as PluginInfo;
+  store.list = [manager];
+  plugins.previewLxImport.mockResolvedValue({
+    token: "2",
+    id: "preset.sample",
+    name: "星海音乐源",
+    version: "v3.2.23",
+    preset: "星海",
+  });
+  plugins.finishLxImport.mockResolvedValue({ ok: true });
+  plugins.inspectLxSources.mockResolvedValue([
+    { id: "preset.sample", report: { status: "partial", details: "NCM · 320k" } },
+  ]);
+  plugins.list.mockResolvedValue([manager, source]);
+  const wrapper = mount(PluginLxManager, {
+    props: { managerId: personal.id },
+    global: {
+      ...global,
+      stubs: {
+        ...global.stubs,
+        SSwitch: {
+          props: ["modelValue"],
+          template: `<button role="switch" :aria-checked="modelValue" @click="$emit('update:modelValue',!modelValue)" />`,
+        },
+      },
+    },
+  });
+  const toggle = () => wrapper.find('[role="switch"]');
+  expect(toggle().attributes("aria-checked")).toBe("false");
+  expect(wrapper.text()).toContain("NCM · QM · KG");
+  expect(plugins.previewLxImport).not.toHaveBeenCalled();
+  await toggle().trigger("click");
+  await flushPromises();
+  expect(plugins.previewLxImport).toHaveBeenCalledWith(personal.id, { preset: "xinghai" });
+  expect(plugins.finishLxImport).not.toHaveBeenCalled();
+  await wrapper
+    .findAll("button")
+    .find((b) => b.text() === zhCN.settings.plugins.lx.confirmEnable)!
+    .trigger("click");
+  await flushPromises();
+  expect(toggle().attributes("aria-checked")).toBe("true");
+  expect(wrapper.text()).toContain("NCM · 320k");
+  await toggle().trigger("click");
+  await flushPromises();
+  expect(plugins.setEnabled).toHaveBeenCalledWith(source.manifest.id, false);
+  expect(toggle().attributes("aria-checked")).toBe("false");
+  expect(plugins.previewLxImport).toHaveBeenCalledTimes(1);
   wrapper.unmount();
 });

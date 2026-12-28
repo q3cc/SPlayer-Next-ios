@@ -95,12 +95,12 @@ export const readMarket = async (market: PluginMarketSource, allowBundled = true
 };
 
 /** 安装和更新均重新核对选中版本、摘要与更新地址，离线时仅允许匹配的内置文件 */
-export const loadMarketScript = async (
+export const findMarketEntry = async (
   market: PluginMarketSource,
   id: string,
   version?: string,
   sha256?: string,
-): Promise<LoadedScript> => {
+): Promise<MarketPlugin> => {
   const { plugins } = await readMarket(market, version !== undefined);
   const entry = plugins.find((item) => item.id.toLowerCase() === id.toLowerCase());
   if (
@@ -109,6 +109,14 @@ export const loadMarketScript = async (
     (sha256 !== undefined && sha256 !== entry.sha256)
   )
     throw new Error("插件市场条目已变更，请刷新后重试");
+  return entry;
+};
+
+/** 仅在用户选择安装或索引存在新版本时读取脚本并核验内容 */
+export const loadMarketScript = async (
+  market: PluginMarketSource,
+  entry: MarketPlugin,
+): Promise<LoadedScript> => {
   const local = registry.plugins.find(
     (item) => item.id === entry.id && item.sha256 === entry.sha256,
   );

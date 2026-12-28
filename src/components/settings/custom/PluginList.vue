@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pluginVersion } from "@/utils/pluginVersion";
 import type { PluginInfo } from "@shared/types/plugin";
 import { usePluginsStore } from "@/stores/plugins";
 import { isMobile } from "@/utils/config";
@@ -314,10 +315,14 @@ const refreshMarket = async (): Promise<void> => {
     >
       <div v-if="updateDialogInfo?.updateInfo" class="flex flex-col gap-4">
         <div class="flex items-center gap-2 text-sm">
-          <STag type="default" size="small">v{{ updateDialogInfo.manifest.version }}</STag>
+          <STag type="default" size="small">
+            {{ pluginVersion(updateDialogInfo.manifest.version) }}
+          </STag>
           <template v-if="updateDialogInfo.updateInfo.version">
             <IconLucideArrowRight class="size-4 text-on-surface-variant/50" />
-            <STag type="primary" size="small">v{{ updateDialogInfo.updateInfo.version }}</STag>
+            <STag type="primary" size="small">
+              {{ pluginVersion(updateDialogInfo.updateInfo.version) }}
+            </STag>
           </template>
         </div>
         <div

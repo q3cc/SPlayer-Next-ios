@@ -536,11 +536,11 @@ it("个人市场拒绝跨源、重复、错误摘要、索引替换及非 HTTPS 
 
 it("个人市场升级重验下载内容、地址、版本和插件类型，保留原授权", async () => {
   const plugins = await installManager();
-  const update = managerCode.replace("@version 1.0.0", "@version 1.1.0");
+  const update = managerCode.replace("@version " + manager.version, "@version 1.2.0");
   const present = (script: string) => {
     const entry = {
       ...manager,
-      version: "1.1.0",
+      version: "1.2.0",
       sha256: createHash("sha256").update(script).digest("hex"),
     };
     mocks.request.mockResolvedValue({ status: 200, body: { ...registry, plugins: [entry] } });
@@ -567,7 +567,7 @@ it("个人市场升级重验下载内容、地址、版本和插件类型，保�
   expect((await plugins.list())[0].manifest.version).toBe(manager.version);
   expect(await plugins.applyUpdate(manager.id)).toMatchObject({
     ok: true,
-    plugin: { manifest: { version: "1.1.0", marketSource: "q3cc" }, permissions: { ui: false } },
+    plugin: { manifest: { version: "1.2.0", marketSource: "q3cc" }, permissions: { ui: false } },
   });
   expect(mocks.fetchScript).toHaveBeenLastCalledWith(manager.updateUrl, "error");
 });
@@ -684,4 +684,105 @@ it("拒绝非 LX 脚本和同名原生插件，替换同一 LX 需要重新预�
     { id: "custom.one", report: { status: "disabled", details: "" } },
   ]);
   expect(await plugins.list()).toHaveLength(3);
+});
+
+it("三个预置源默认不下载，拒绝目录外请求和被篡改的脚本", async () => {
+  const plugins = await installManager();
+  const [info] = await plugins.list();
+  if (info.status.state !== "ready") throw new Error("管理器未就绪");
+  const presets = info.status.lxPresets!;
+  expect(presets.map(({ key }) => key)).toEqual(["xinghai", "huanyin", "suyin"]);
+  expect(presets.map(({ platforms }) => platforms)).toEqual([
+    ["netease", "qqmusic", "kugou"],
+    ["netease", "qqmusic"],
+    ["netease", "qqmusic"],
+  ]);
+  expect(await plugins.inspectLxSources(manager.id)).toEqual([]);
+  await expect(plugins.previewLxImport(manager.id, { preset: "../other" })).rejects.toThrow(
+    "不存在",
+  );
+  expect(mocks.fetchScript).not.toHaveBeenCalled();
+  expect(TestWorker.instances).toHaveLength(1);
+  mocks.fetchScript.mockResolvedValue(lxSource);
+  await expect(plugins.previewLxImport(manager.id, { preset: "xinghai" })).rejects.toThrow(
+    "完整性",
+  );
+  expect(mocks.fetchScript).toHaveBeenCalledWith(
+    "https://raw.githubusercontent.com/pdone/lx-music-source/" +
+      presets[0].revision +
+      "/xinghai/latest.js",
+    "error",
+  );
+  expect(await plugins.list()).toHaveLength(1);
+  expect(TestWorker.instances).toHaveLength(1);
+});
+
+it("手动脚本不能伪装成经个人市场核验的预置目录", async () => {
+  const { mobilePlugins, installMobilePlugin } = await import("./index");
+  await installMobilePlugin(managerCode);
+  await vi.waitFor(async () =>
+    expect((await mobilePlugins.list())[0].status).toMatchObject({ state: "ready", lxPresets: [] }),
+  );
+  await expect(mobilePlugins.previewLxImport(manager.id, { preset: "xinghai" })).rejects.toThrow(
+    "不存在",
+  );
+  expect(mocks.fetchScript).not.toHaveBeenCalled();
+});
+
+it("预置源首次确认后运行，映射音质，停用和重载不重新下载，保留手动导入的源", async () => {
+  const { mobilePlugins, installMobilePlugin } = await import("./index");
+  const fixture = lxSource.replace(
+    "@id custom.one",
+    "@id sample.default\n * @updateUrl https://example.invalid/never.js",
+  );
+  const digest = createHash("sha256").update(fixture).digest("hex");
+  const directory = managerCode
+    .replace(/sha256:\s*"[a-f0-9]{64}"/, 'sha256: "' + digest + '"')
+    .replace('version: "v3.2.23"', 'version: "1.0.0"');
+  const entry = { ...manager, sha256: createHash("sha256").update(directory).digest("hex") };
+  mocks.request.mockResolvedValue({ status: 200, body: { ...registry, plugins: [entry] } });
+  mocks.fetchScript.mockResolvedValueOnce(directory);
+  expect(
+    (await mobilePlugins.installFromMarket(manager.id, entry.version, "q3cc", entry.sha256)).ok,
+  ).toBe(true);
+  await vi.waitFor(async () => expect((await mobilePlugins.list())[0].status.state).toBe("ready"));
+  await installMobilePlugin(lxSource);
+  mocks.fetchScript.mockRejectedValueOnce(new Error("主站连接超时"));
+  mocks.request.mockResolvedValueOnce({ status: 200, body: fixture });
+  const selection = await mobilePlugins.previewLxImport(manager.id, { preset: "xinghai" });
+  expect(mocks.request.mock.calls.at(-1)?.[0]).toMatch(
+    /^https:\/\/api.github.com\/repos\/pdone\/lx-music-source\/contents\/xinghai\/latest.js\?ref=[a-f0-9]{40}$/,
+  );
+  expect(selection?.preset).toBe("星海");
+  expect(await mobilePlugins.list()).toHaveLength(2);
+  await mobilePlugins.finishLxImport(manager.id, selection!.token, true);
+  const installed = (await mobilePlugins.list())[2];
+  expect(installed.manifest.lxPreset).toEqual({ key: "xinghai", sha256: digest });
+  expect(installed.manifest.updateUrl).toBeUndefined();
+  expect(installed.enabled).toBe(true);
+  const id = installed.manifest.id;
+  const args = { pluginId: id, source: "wy", musicInfo: { songmid: "test-only" } };
+  await vi.waitFor(async () => expect((await mobilePlugins.list())[2].status.state).toBe("ready"));
+  expect(await mobilePlugins.resolveUrl({ ...args, quality: "hi-res" })).toEqual({
+    url: "https://example.invalid/flac",
+    quality: "lossless",
+  });
+  await mobilePlugins.setEnabled(id, false);
+  expect(TestWorker.instances[2].terminated).toBe(true);
+  expect((await mobilePlugins.list())[1].enabled).toBe(true);
+  mocks.fetchScript.mockClear();
+  TestWorker.instances.forEach((worker) => worker.terminate());
+  vi.resetModules();
+  const reloaded = (await import("./index")).mobilePlugins;
+  expect((await reloaded.list()).find((item) => item.manifest.id === id)).toMatchObject({
+    enabled: false,
+    status: { state: "disabled" },
+  });
+  await reloaded.setEnabled(id, true);
+  expect(await reloaded.resolveUrl({ ...args, quality: "hq" })).toMatchObject({
+    url: "https://example.invalid/320k",
+  });
+  expect(mocks.fetchScript).not.toHaveBeenCalled();
+  await reloaded.uninstall(id);
+  expect(await reloaded.list()).toHaveLength(2);
 });

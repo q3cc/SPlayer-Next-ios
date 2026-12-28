@@ -15,6 +15,7 @@ import type {
   PlaybackStatusSnapshot,
 } from "./music";
 import type { ApisApi } from "./apis";
+import type { Platform } from "./platform";
 
 /**
  * 支持的插件动作
@@ -95,6 +96,7 @@ export interface PluginMenuItem {
 /** 插件能力注册上报的载荷（worker → 主进程的 registered 消息与注册表回调共用） */
 export interface PluginRegistration {
   sourceManager?: "lx";
+  lxPresets?: LxPreset[];
   events: PlaybackEventKind[];
   controls: boolean;
   settings: PluginSettingItem[];
@@ -104,6 +106,7 @@ export interface PluginRegistration {
 /** register 入参：按需声明音源、事件、控制、设置与菜单 */
 export interface RegisterArgs {
   sourceManager?: "lx";
+  lxPresets?: LxPreset[];
   sources?: Record<string, SourceCapability>;
   events?: PlaybackEventKind[];
   controls?: boolean;
@@ -167,7 +170,9 @@ export interface PluginManifest {
   /** 源码 SHA1（内容指纹，用于校验下载完整性） */
   hash: string;
   /** 由宿主记录的安装来源；旧版安装缺省，不视为手动导入 */
-  installSource?: "market" | "manual";
+  installSource?: "market" | "manual" | "preset";
+  /** 预置音源绑定管理器目录中的固定版本，不接受脚本自行替换更新地址 */
+  lxPreset?: Pick<LxPreset, "key" | "sha256">;
   /** 市场只允许通过原渠道更新 */
   marketSource?: PluginMarketSource;
   /** 由宿主依据脚本特征和运行时注册结果识别 */
@@ -202,6 +207,7 @@ export type PluginStatus =
       state: "ready";
       sources: Record<string, SourceCapability>;
       sourceManager?: "lx";
+      lxPresets?: LxPreset[];
       /** 注册的附加能力 */
       events?: PlaybackEventKind[];
       controls?: boolean;
@@ -351,6 +357,16 @@ export interface MusicCommentRes {
   limit: number;
 }
 
+/** 预置源只声明目录键、固定提交和摘要，宿主负责构造上游地址 */
+export interface LxPreset {
+  key: string;
+  name: string;
+  version: string;
+  platforms: Platform[];
+  revision: string;
+  sha256: string;
+}
+
 /** 管理器只收到匿名的运行状态和宿主认可的音质，按传入顺序返回检查结果 */
 export interface LxSourceSummary {
   state: PluginStatus["state"];
@@ -373,6 +389,7 @@ export interface LxSourceReport {
 
 /** 确认前只在客户端展示元数据，不把脚本交给管理器 */
 export interface LxImportPreview {
+  preset?: string;
   token: string;
   id: string;
   name: string;
@@ -728,7 +745,10 @@ export interface PluginsApi {
     market?: PluginMarketSource,
   ) => Promise<{ ok: boolean; plugins: MarketPlugin[]; bundled?: boolean; error?: string }>;
   /** 移动端按用户操作预览和确认导入，在此期间不执行脚本 */
-  previewLxImport?: (managerId: string, url?: string) => Promise<LxImportPreview | null>;
+  previewLxImport?: (
+    managerId: string,
+    selection?: string | { preset: string },
+  ) => Promise<LxImportPreview | null>;
   finishLxImport?: (
     managerId: string,
     token: string,

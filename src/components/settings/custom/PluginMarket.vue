@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pluginVersion } from "@/utils/pluginVersion";
 import type { MarketPlugin, PluginMarketSource } from "@shared/types/plugin";
 import { usePluginsStore } from "@/stores/plugins";
 import { isMobile } from "@/utils/config";
@@ -138,7 +139,9 @@ const handleInstall = async (
         :author="plugin.author"
       >
         <template #title-end>
-          <STag size="small" round type="default" variant="soft">v{{ plugin.version }}</STag>
+          <STag size="small" round type="default" variant="soft">
+            {{ pluginVersion(plugin.version) }}
+          </STag>
         </template>
         <template v-if="isMobile" #tags>
           <STag

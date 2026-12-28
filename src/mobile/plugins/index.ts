@@ -4,8 +4,15 @@ import localforage from "localforage";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readTextFile } from "@tauri-apps/plugin-fs";
 import type { LoadedScript } from "@shared/utils/pluginScript";
-import { loadMarketScript, parseMobileScript, readMarket } from "./market";
-import { looksLikeLx, reportsSchema, summarizeLxSource } from "./lxManager";
+import { findMarketEntry, loadMarketScript, parseMobileScript, readMarket } from "./market";
+import {
+  looksLikeLx,
+  reportsSchema,
+  summarizeLxSource,
+  verifiedPresets,
+  fetchPreset,
+  presetQuality,
+} from "./lxManager";
 import {
   ACTION_TIMEOUTS,
   HOST_API_LEVEL,
@@ -313,6 +320,10 @@ const start = (info: PluginInfo, source: string, restartAttempts = 0): Runtime =
             info.manifest.type === "control" && info.manifest.grant.includes("ui")
               ? message.sourceManager
               : undefined,
+          lxPresets:
+            message.sourceManager === "lx"
+              ? verifiedPresets(info.manifest, message.lxPresets)
+              : undefined,
           events: message.events,
           controls: message.controls,
           settings: message.settings,
@@ -340,6 +351,7 @@ const start = (info: PluginInfo, source: string, restartAttempts = 0): Runtime =
         fail(new Error(message.error.message));
         break;
       case "updateAvailable":
+        if (info.manifest.lxPreset) break;
         info.updateInfo = message.info;
         announce(info);
         break;
@@ -430,6 +442,8 @@ const savePlugin = async ({
     const previous = records.get(manifest.id);
     if (previous?.manifest.marketSource && previous.manifest.marketSource !== manifest.marketSource)
       throw new Error("请从原插件市场更新，或先卸载同名插件");
+    if (previous?.manifest.lxPreset && previous.manifest.lxPreset.key !== manifest.lxPreset?.key)
+      throw new Error("预置音源请在管理器内更新，或先卸载后再导入");
     if (manifest.marketSource && previous) {
       if (manifest.type !== previous.manifest.type)
         throw new Error("更新文件插件类型不匹配，请重新安装");
@@ -482,12 +496,20 @@ export const installMobilePlugin = async (
 };
 
 /** 已安装的市场插件重新核验索引与摘要，手动导入沿用原脚本更新地址 */
-const readUpdate = async (info: PluginInfo): Promise<LoadedScript> => {
+const readUpdate = async (info: PluginInfo): Promise<LoadedScript | null> => {
   const { id, updateUrl, marketSource, type, protocol } = info.manifest;
   if (!updateUrl) throw new Error("插件未提供更新地址");
-  const script = marketSource
-    ? await loadMarketScript(marketSource, id)
-    : parseMobileScript(await fetchPluginScript(updateUrl));
+  const entry = marketSource && (await findMarketEntry(marketSource, id));
+  if (records.get(id) !== info) throw new Error("插件状态已更改");
+  if (
+    entry &&
+    entry.version.localeCompare(info.manifest.version, undefined, { numeric: true }) <= 0
+  )
+    return null;
+  const script =
+    marketSource && entry
+      ? await loadMarketScript(marketSource, entry)
+      : parseMobileScript(await fetchPluginScript(updateUrl));
   if (records.get(id) !== info) throw new Error("插件状态已更改");
   if (script.manifest.id !== id) throw new Error("更新文件与当前插件不匹配");
   if (
@@ -649,7 +671,7 @@ export const mobilePlugins: Required<PluginsApi> = {
       await initialize();
       const info = records.get(id);
       if (!info?.manifest.updateUrl) throw new Error("插件未提供更新地址");
-      const { manifest } = await readUpdate(info);
+      const manifest = (await readUpdate(info))?.manifest ?? info.manifest;
       const hasUpdate =
         manifest.version.localeCompare(info.manifest.version, undefined, { numeric: true }) > 0;
       info.updateInfo = hasUpdate
@@ -674,6 +696,7 @@ export const mobilePlugins: Required<PluginsApi> = {
     try {
       if (!info || !fallbackUrl) throw new Error("插件未提供更新地址");
       const script = await readUpdate(info);
+      if (!script) throw new Error("当前已是最新版本");
       if (
         info.manifest.marketSource &&
         info.updateInfo?.version &&
@@ -690,15 +713,23 @@ export const mobilePlugins: Required<PluginsApi> = {
       return { ok: false, error: errorText(error), fallbackUrl };
     }
   },
+  /** 预置音源匹配已声明的音质，其他来源维持原来的解析行为 */
   resolveUrl: async ({ pluginId, source, quality, musicInfo }) => {
+    await initialize();
+    const info = records.get(pluginId);
+    const requested = quality ?? "hq";
+    const level =
+      info?.manifest.lxPreset && info.status.state === "ready"
+        ? presetQuality(requested, info.status.sources[source]?.qualities)
+        : requested;
     const result = await call(pluginId, "musicUrl", {
       source,
-      quality: quality ?? "hq",
+      quality: level,
       musicInfo,
     });
     if (!["https:", "http:"].includes(new URL(result.url).protocol))
       throw new Error("插件返回了无效的播放链接");
-    return result;
+    return level === requested ? result : { ...result, quality: result.quality ?? level };
   },
   invokeMenu: async ({ pluginId, menuId, track }) => {
     try {
@@ -770,18 +801,23 @@ export const mobilePlugins: Required<PluginsApi> = {
     try {
       await initialize();
       if (!version) throw new Error("请选择插件版本");
-      return await savePlugin(await loadMarketScript(market, id, version, sha256));
+      const entry = await findMarketEntry(market, id, version, sha256);
+      return await savePlugin(await loadMarketScript(market, entry));
     } catch (error) {
       return { ok: false, error: errorText(error) };
     }
   },
   /** 对本地或在线脚本做静态预览，确认时使用同一份内容，不进行二次下载 */
-  previewLxImport: async (managerId, url) => {
+  previewLxImport: async (managerId, selection) => {
     await initialize();
     const manager = requireManager(managerId);
     clearPreview();
     let raw: string;
-    if (url === undefined) {
+    const preset =
+      typeof selection === "object" && manager.status.state === "ready"
+        ? manager.status.lxPresets?.find((item) => item.key === selection.preset)
+        : undefined;
+    if (selection === undefined) {
       const path = await open({
         multiple: false,
         directory: false,
@@ -789,8 +825,11 @@ export const mobilePlugins: Required<PluginsApi> = {
       });
       if (typeof path !== "string") return null;
       raw = await readTextFile(path);
+    } else if (typeof selection === "string") {
+      raw = await fetchPluginScript(selection.trim(), "error");
     } else {
-      raw = await fetchPluginScript(url.trim(), "error");
+      if (!preset) throw new Error("预置音源不存在，请刷新管理器");
+      raw = await fetchPreset(preset);
     }
     if (manager !== requireManager(managerId)) throw new Error("管理器已更改");
     const script = parseMobileScript(raw);
@@ -800,6 +839,20 @@ export const mobilePlugins: Required<PluginsApi> = {
     const previous = records.get(id);
     if (previous && (previous.manifest.protocol !== "lx" || previous.manifest.marketSource))
       throw new Error("已有同名插件，无法通过音源管理器覆盖");
+    if (previous && previous.manifest.lxPreset?.key !== preset?.key)
+      throw new Error("已存在同名音源，请先在原列表中管理");
+    if (preset) {
+      if (manifest.version !== preset.version) throw new Error("预置音源版本不匹配");
+      if (
+        [...records.values()].some(
+          (item) => item !== previous && item.manifest.lxPreset?.key === preset.key,
+        )
+      )
+        throw new Error("预置音源标识已变更，请先移除旧版本");
+      manifest.lxPreset = { key: preset.key, sha256: preset.sha256 };
+      manifest.installSource = "preset";
+      delete manifest.updateUrl;
+    }
     const token = String(++sequence);
     const ttl = 120_000;
     clearPreview();
@@ -811,7 +864,15 @@ export const mobilePlugins: Required<PluginsApi> = {
       expiresAt: Date.now() + ttl,
       timer: setTimeout(clearPreview, ttl),
     };
-    return { token, id, name, version, author, previousVersion: previous?.manifest.version };
+    return {
+      token,
+      id,
+      name,
+      version,
+      author,
+      preset: preset?.name,
+      previousVersion: previous?.manifest.version,
+    };
   },
   /** 一次性确认或撤销预览，避免过期预览覆盖后来安装的插件 */
   finishLxImport: async (managerId, token, install) => {

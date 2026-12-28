@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pluginVersion } from "@/utils/pluginVersion";
 import type { PluginInfo } from "@shared/types/plugin";
 import type { DropdownMenuItem } from "@/components/ui/SDropdownMenu.vue";
 import { isExternalUrl, openExternal } from "@/utils/url";
@@ -45,7 +46,9 @@ const settings = computed(() =>
 );
 
 const canCheckUpdate = computed(
-  () => props.info.manifest.installSource !== "manual" || !!props.info.manifest.updateUrl,
+  () =>
+    !props.info.manifest.lxPreset &&
+    (props.info.manifest.installSource !== "manual" || !!props.info.manifest.updateUrl),
 );
 
 const menuItems = computed<DropdownMenuItem[]>(() => [
@@ -107,7 +110,9 @@ const onMenuSelect = (key: string): void => {
       >
         <template #icon><IconLucideExternalLink /></template>
       </SButton>
-      <STag size="small" round type="default" variant="soft">v{{ info.manifest.version }}</STag>
+      <STag size="small" round type="default" variant="soft">
+        {{ pluginVersion(info.manifest.version) }}
+      </STag>
       <STag size="small" round :type="statusTag.type" variant="soft">
         {{ t(`settings.plugins.status.${statusTag.key}`) }}
       </STag>
