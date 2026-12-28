@@ -20,7 +20,13 @@ import type { ApisApi } from "./apis";
  * 支持的插件动作
  */
 export type PluginAction =
-  "musicUrl" | "menuClick" | "musicSearch" | "musicLyric" | "musicPic" | "musicComment";
+  | "musicUrl"
+  | "menuClick"
+  | "musicSearch"
+  | "musicLyric"
+  | "musicPic"
+  | "musicComment"
+  | "inspectSources";
 
 /**
  * 音质等级
@@ -88,6 +94,7 @@ export interface PluginMenuItem {
 
 /** 插件能力注册上报的载荷（worker → 主进程的 registered 消息与注册表回调共用） */
 export interface PluginRegistration {
+  sourceManager?: "lx";
   events: PlaybackEventKind[];
   controls: boolean;
   settings: PluginSettingItem[];
@@ -96,6 +103,7 @@ export interface PluginRegistration {
 
 /** register 入参：按需声明音源、事件、控制、设置与菜单 */
 export interface RegisterArgs {
+  sourceManager?: "lx";
   sources?: Record<string, SourceCapability>;
   events?: PlaybackEventKind[];
   controls?: boolean;
@@ -160,6 +168,10 @@ export interface PluginManifest {
   hash: string;
   /** 由宿主记录的安装来源；旧版安装缺省，不视为手动导入 */
   installSource?: "market" | "manual";
+  /** 市场只允许通过原渠道更新 */
+  marketSource?: PluginMarketSource;
+  /** 由宿主依据脚本特征和运行时注册结果识别 */
+  protocol?: "lx";
   /** 更新检查地址（来自 @updateUrl，指向 raw .js）；宿主拉取后读其 @version 与本地比对 */
   updateUrl?: string;
   /** 更新说明（来自 @changelog）；检查到新版时取远端这一份展示在卡片上 */
@@ -189,6 +201,7 @@ export type PluginStatus =
   | {
       state: "ready";
       sources: Record<string, SourceCapability>;
+      sourceManager?: "lx";
       /** 注册的附加能力 */
       events?: PlaybackEventKind[];
       controls?: boolean;
@@ -338,8 +351,39 @@ export interface MusicCommentRes {
   limit: number;
 }
 
+/** 管理器只收到匿名的运行状态和宿主认可的音质，按传入顺序返回检查结果 */
+export interface LxSourceSummary {
+  state: PluginStatus["state"];
+  network: boolean;
+  sources: { key: "wy" | "tx" | "kg" | "other"; label: string; qualities: PluginQuality[] }[];
+}
+
+export interface LxSourceReport {
+  status:
+    | "compatible"
+    | "partial"
+    | "noQuality"
+    | "unsupported"
+    | "blocked"
+    | "disabled"
+    | "error"
+    | "loading";
+  details: string;
+}
+
+/** 确认前只在客户端展示元数据，不把脚本交给管理器 */
+export interface LxImportPreview {
+  token: string;
+  id: string;
+  name: string;
+  author?: string;
+  version: string;
+  previousVersion?: string;
+}
+
 /** Action → 请求/响应映射，用于 HostApi.on 的重载。新增动作时在此追加。 */
 export interface ActionIO {
+  inspectSources: { req: { items: LxSourceSummary[] }; res: LxSourceReport[] };
   musicUrl: { req: MusicUrlReq; res: MusicUrlRes };
   menuClick: { req: MenuClickReq; res: MenuClickRes };
   musicSearch: { req: MusicSearchReq; res: MusicSearchRes };
@@ -381,6 +425,7 @@ export interface HostStorage {
 
 /** 注入沙箱的全局对象形状 */
 export interface HostApi {
+  readonly features?: { lxManager: boolean };
   readonly pluginId: string;
   readonly apiLevel: number;
   readonly locale: string;
@@ -471,7 +516,7 @@ export type SandboxIn =
 export type SandboxOut =
   /** host 进程 fork 后就绪一次（无 pluginId） */
   | { kind: "hostReady" }
-  | { kind: "ready"; pluginId: string; sources: Record<string, SourceCapability> }
+  | { kind: "ready"; pluginId: string; sources: Record<string, SourceCapability>; protocol?: "lx" }
   | {
       kind: "result";
       pluginId: string;
@@ -600,8 +645,12 @@ export interface PluginMatchCommentResult {
   error?: string;
 }
 
+/** 内置市场标识，禁止从界面指定仓库或下载路径 */
+export type PluginMarketSource = "official" | "q3cc";
+
 /** 插件市场条目 */
 export interface MarketPlugin {
+  sha256?: string;
   id: string;
   name: string;
   author: string;
@@ -632,6 +681,8 @@ export interface PluginsApi {
   installFromMarket: (
     id: string,
     version: string,
+    market?: PluginMarketSource,
+    sha256?: string,
   ) => Promise<{ ok: boolean; id?: string; error?: string }>;
   /** 卸载（同时删除 scripts/{id}.js） */
   uninstall: (id: string) => Promise<{ ok: boolean; error?: string }>;
@@ -673,7 +724,18 @@ export interface PluginsApi {
   /** 经插件兜底获取评论：host 先匹配曲目，再调用 musicComment */
   matchComment: (args: PluginMatchCommentArgs) => Promise<PluginMatchCommentResult>;
   /** 拉取插件市场列表 */
-  market: () => Promise<{ ok: boolean; plugins: MarketPlugin[]; error?: string }>;
+  market: (
+    market?: PluginMarketSource,
+  ) => Promise<{ ok: boolean; plugins: MarketPlugin[]; bundled?: boolean; error?: string }>;
+  /** 移动端按用户操作预览和确认导入，在此期间不执行脚本 */
+  previewLxImport?: (managerId: string, url?: string) => Promise<LxImportPreview | null>;
+  finishLxImport?: (
+    managerId: string,
+    token: string,
+    install: boolean,
+  ) => Promise<{ ok: boolean; id?: string; error?: string }>;
+  /** 将匿名能力交给管理器分析，返回时由宿主还原对应的插件标识 */
+  inspectLxSources?: (managerId: string) => Promise<{ id: string; report: LxSourceReport }[]>;
   /** 订阅插件状态变化 */
   onStatus: (cb: (info: PluginInfo) => void) => () => void;
 }

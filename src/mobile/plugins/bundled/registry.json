@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "count": 1,
+  "plugins": [
+    {
+      "id": "q3cc.lx-manager",
+      "name": "落雪音源管理器",
+      "author": "q3cc",
+      "version": "1.0.0",
+      "description": "从文件或链接导入 LX 音源，查看平台和可用音质，管理多个脚本。需自备音源。",
+      "homepage": "https://github.com/q3cc/SPlayer-Plugins",
+      "updateUrl": "https://raw.githubusercontent.com/q3cc/SPlayer-Plugins/main/plugins/q3cc.lx-manager.js",
+      "sha256": "b85443ada3f11fe96f6b7dfa7baae518d8a7d4ec32117338ace2ac33b944d668"
+    }
+  ]
+}

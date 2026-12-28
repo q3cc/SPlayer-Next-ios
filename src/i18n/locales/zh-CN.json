@@ -2355,6 +2355,37 @@
       "install": "安装",
       "installed": "已安装",
       "marketEmpty": "暂无插件",
+      "official": "官方源",
+      "personal": "q3cc 个人源",
+      "personalRepo": "q3cc 插件仓库",
+      "offlineMarket": "暂时无法连接，当前显示随应用提供的离线版本",
+      "cachedMarket": "刷新失败，当前显示上次加载的列表",
+      "lx": {
+        "title": "落雪音源管理器",
+        "manage": "管理音源",
+        "hint": "检查脚本声明的平台和音质。能否播放还取决于音源服务和当前曲目。",
+        "empty": "还没有落雪音源",
+        "formats": "可导入 .js 文件、gz_ 压缩脚本或 HTTPS 直链。需自备可信音源。",
+        "https": "请输入音源脚本的 HTTPS 直链",
+        "preview": "预览脚本",
+        "trust": "确认导入后，音源脚本将在独立线程中运行，并可发起网络请求。请只导入你信任的脚本。",
+        "replacing": "将替换已安装的 v{version}，保留启用状态、权限和设置。",
+        "replace": "确认替换",
+        "operationFailed": "音源操作失败，请重试",
+        "inspectFailed": "未能检查音源兼容性",
+        "allowNetwork": "允许联网",
+        "disable": "停用",
+        "status": {
+          "compatible": "兼容",
+          "partial": "部分平台兼容",
+          "noQuality": "没有支持的音质",
+          "unsupported": "平台暂不支持",
+          "blocked": "联网已关闭",
+          "disabled": "已停用",
+          "error": "初始化失败",
+          "loading": "检查中"
+        }
+      },
       "marketError": "加载失败",
       "publishHint": "想分享你的插件？",
       "publishAction": "前往发布",
@@ -2420,7 +2451,7 @@
         },
         "ui": {
           "label": "界面",
-          "desc": "插件可添加歌曲菜单并发送系统通知"
+          "desc": "插件可添加歌曲菜单、发送系统通知，并在你打开音源管理时分析匿名的平台和音质信息"
         },
         "library": {
           "label": "曲库",

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { PluginInfo } from "@shared/types/plugin";
 import { usePluginsStore } from "@/stores/plugins";
+import { isMobile } from "@/utils/config";
 import { toast } from "@/composables/useToast";
 import { isExternalUrl, openExternal } from "@/utils/url";
 
@@ -8,7 +9,12 @@ defineOptions({ inheritAttrs: false });
 
 const { t } = useI18n();
 const pluginsStore = usePluginsStore();
-const { list, loaded } = storeToRefs(pluginsStore);
+const { list, loaded, lxManagers } = storeToRefs(pluginsStore);
+const PluginLxManager = defineAsyncComponent(() => import("./PluginLxManager.vue"));
+const managerId = ref<string | null>(null);
+watch(lxManagers, (ids) => {
+  if (managerId.value && !ids.has(managerId.value)) managerId.value = null;
+});
 
 const confirmOpen = ref(false);
 const pendingUninstallId = ref<string | null>(null);
@@ -225,6 +231,7 @@ const refreshMarket = async (): Promise<void> => {
           :key="info.manifest.id"
           :info="info"
           :checking="checkingId === info.manifest.id"
+          @manage="managerId = $event"
           @toggle="handleToggleEnabled"
           @uninstall="openUninstallConfirm"
           @configure="openSettingsDialog"
@@ -236,12 +243,23 @@ const refreshMarket = async (): Promise<void> => {
     </div>
 
     <!-- 插件市场 -->
-    <PluginMarket v-else ref="marketRef" />
+    <PluginMarket v-else ref="marketRef" @manage="managerId = $event" />
+    <PluginLxManager v-if="managerId" :manager-id="managerId" @close="managerId = null" />
 
     <!-- 发布入口 -->
     <div
       class="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 pt-4 text-xs text-on-surface-variant/60"
     >
+      <SButton
+        v-if="isMobile && tab === 'market'"
+        variant="text"
+        type="primary"
+        size="tiny"
+        @click="openExternal('https://github.com/q3cc/SPlayer-Plugins')"
+      >
+        <template #icon><IconLucideExternalLink /></template>
+        {{ t("settings.plugins.personalRepo") }}
+      </SButton>
       <span>{{ t("settings.plugins.publishHint") }}</span>
       <SButton variant="text" type="primary" size="tiny" @click="openExternal(SUBMIT_URL)">
         <template #icon><IconLucideUpload /></template>

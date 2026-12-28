@@ -2355,6 +2355,37 @@
       "install": "Install",
       "installed": "Installed",
       "marketEmpty": "No plugins available",
+      "official": "Official",
+      "personal": "q3cc",
+      "personalRepo": "q3cc plugin repository",
+      "offlineMarket": "Couldn’t reach q3cc. Showing the bundled version.",
+      "cachedMarket": "Refresh failed. Showing the last loaded list.",
+      "lx": {
+        "title": "LX source manager",
+        "manage": "Manage sources",
+        "hint": "Checks the platforms and quality levels reported by each script. Playback also depends on the service and track.",
+        "empty": "No LX sources yet",
+        "formats": "Import your own trusted .js file, gz_ script or direct HTTPS link.",
+        "https": "Enter a direct HTTPS link to the script",
+        "preview": "Preview script",
+        "trust": "The script will run in a separate worker with network access after import. Only import scripts you trust.",
+        "replacing": "This replaces v{version} and keeps its enabled state, permissions and settings.",
+        "replace": "Replace",
+        "operationFailed": "Couldn’t change this source. Try again.",
+        "inspectFailed": "Couldn’t check source compatibility",
+        "allowNetwork": "Allow network",
+        "disable": "Disable",
+        "status": {
+          "compatible": "Compatible",
+          "partial": "Some platforms supported",
+          "noQuality": "No supported quality",
+          "unsupported": "Unsupported platform",
+          "blocked": "Network off",
+          "disabled": "Disabled",
+          "error": "Initialization failed",
+          "loading": "Checking"
+        }
+      },
       "marketError": "Failed to load",
       "publishHint": "Made a plugin?",
       "publishAction": "Publish",
@@ -2420,7 +2451,7 @@
         },
         "ui": {
           "label": "Interface",
-          "desc": "Can add song menus and send system notifications"
+          "desc": "Can add song menus, send system notifications and analyze anonymous platform and quality details when you open the source manager"
         },
         "library": {
           "label": "Library",

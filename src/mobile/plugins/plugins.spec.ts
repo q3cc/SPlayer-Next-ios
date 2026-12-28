@@ -1,4 +1,7 @@
 import vm from "node:vm";
+import { createHash } from "node:crypto";
+import registry from "./bundled/registry.json";
+import managerCode from "./bundled/q3cc.lx-manager.js.txt?raw";
 import { deflateSync } from "node:zlib";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { createPluginRuntime } from "@main/plugins/runtime";
@@ -428,4 +431,257 @@ it("手动重新启用时取消旧的重试，并忽略旧线程迟到的错误"
   expect(TestWorker.instances).toHaveLength(2);
   expect(TestWorker.instances[1].terminated).toBe(false);
   expect((await mobilePlugins.list())[0].status.state).toBe("ready");
+});
+
+const manager = registry.plugins[0];
+const lxSource = `/**
+ * @id custom.one
+ * @name 示例一
+ * @version 1.0.0
+ */
+lx.on("request", async ({info}) => "https://example.invalid/" + info.type);
+lx.send("inited", {sources:{
+  wy:{name:"私密名称",actions:["musicUrl"],qualitys:["320k","flac","128k"]},
+  kg:{actions:["musicUrl"],qualitys:["flac24bit"]},
+  kw:{actions:["musicUrl"],qualitys:["flac"]}
+}});`;
+
+/** 通过真实的移动插件运行时加载随包的管理器 */
+const installManager = async () => {
+  const { mobilePlugins } = await import("./index");
+  mocks.request.mockResolvedValue({ status: 200, body: registry });
+  const result = await mobilePlugins.installFromMarket(
+    manager.id,
+    manager.version,
+    "q3cc",
+    manager.sha256,
+  );
+  expect(result).toEqual({ ok: true, id: manager.id });
+  await vi.waitFor(async () =>
+    expect((await mobilePlugins.list())[0].status).toMatchObject({
+      state: "ready",
+      sourceManager: "lx",
+    }),
+  );
+  return mobilePlugins;
+};
+
+it("个人市场入口和官方市场隔离，离线安装校验随包脚本，更新检查不使用旧快照", async () => {
+  const { mobilePlugins, installMobilePlugin } = await import("./index");
+  mocks.request.mockRejectedValue(new Error("offline"));
+  expect(await mobilePlugins.market("official")).toMatchObject({ ok: false, plugins: [] });
+  expect(await mobilePlugins.market("q3cc")).toMatchObject({
+    ok: true,
+    bundled: true,
+    plugins: [manager],
+  });
+  expect(mocks.request).toHaveBeenLastCalledWith(
+    "https://raw.githubusercontent.com/q3cc/SPlayer-Plugins/main/registry.json",
+    expect.any(Object),
+    undefined,
+    "error",
+  );
+  expect(
+    await mobilePlugins.installFromMarket(manager.id, manager.version, "q3cc", manager.sha256),
+  ).toMatchObject({ ok: true });
+  expect((await mobilePlugins.list())[0].manifest).toMatchObject({
+    grant: ["ui"],
+    marketSource: "q3cc",
+    installSource: "market",
+  });
+  expect(await mobilePlugins.checkUpdate(manager.id)).toMatchObject({ ok: false });
+  expect(await mobilePlugins.applyUpdate(manager.id)).toMatchObject({ ok: false });
+  expect(await installMobilePlugin(managerCode)).toMatchObject({ ok: false });
+  expect(mocks.fetchScript).not.toHaveBeenCalled();
+});
+
+it("个人市场拒绝跨源、重复、错误摘要、索引替换及非 HTTPS 更新地址", async () => {
+  const { mobilePlugins } = await import("./index");
+  for (const body of [
+    { ...registry, schema: 2 },
+    { ...registry, count: 2 },
+    { plugins: [manager, manager], count: 2, schema: 1 },
+    {
+      ...registry,
+      plugins: [
+        {
+          ...manager,
+          id: "chksz.splayer-source",
+          updateUrl: manager.updateUrl.replace(manager.id, "chksz.splayer-source"),
+        },
+      ],
+    },
+    { ...registry, plugins: [{ ...manager, updateUrl: manager.updateUrl + "?branch=other" }] },
+    { ...registry, plugins: [{ ...manager, sha256: undefined }] },
+    {
+      ...registry,
+      plugins: [{ ...manager, updateUrl: manager.updateUrl.replace("https:", "http:") }],
+    },
+  ]) {
+    mocks.request.mockResolvedValue({ status: 200, body });
+    expect((await mobilePlugins.market("q3cc")).ok).toBe(false);
+    expect((await mobilePlugins.installFromMarket(manager.id, manager.version, "q3cc")).ok).toBe(
+      false,
+    );
+  }
+  mocks.request.mockResolvedValue({ status: 200, body: registry });
+  expect((await mobilePlugins.installFromMarket(manager.id, "0.1.0", "q3cc")).ok).toBe(false);
+  expect(
+    (await mobilePlugins.installFromMarket(manager.id, manager.version, "q3cc", "0".repeat(64))).ok,
+  ).toBe(false);
+  expect((await mobilePlugins.installFromMarket(manager.id, manager.version)).ok).toBe(false);
+  expect(mocks.fetchScript).not.toHaveBeenCalled();
+  expect(TestWorker.instances).toHaveLength(0);
+});
+
+it("个人市场升级重验下载内容、地址、版本和插件类型，保留原授权", async () => {
+  const plugins = await installManager();
+  const update = managerCode.replace("@version 1.0.0", "@version 1.1.0");
+  const present = (script: string) => {
+    const entry = {
+      ...manager,
+      version: "1.1.0",
+      sha256: createHash("sha256").update(script).digest("hex"),
+    };
+    mocks.request.mockResolvedValue({ status: 200, body: { ...registry, plugins: [entry] } });
+    mocks.fetchScript.mockResolvedValue(script);
+  };
+  for (const bad of [
+    managerCode,
+    update.replace(manager.updateUrl, "https://example.invalid/one.js"),
+    update.replace("@type control", "@type source"),
+    update.replace("@id q3cc.lx-manager", "@id other"),
+  ]) {
+    present(bad);
+    expect((await plugins.checkUpdate(manager.id)).ok).toBe(false);
+    expect((await plugins.applyUpdate(manager.id)).ok).toBe(false);
+  }
+  await plugins.setPermission(manager.id, "ui", false);
+  present(update);
+  expect(await plugins.checkUpdate(manager.id)).toMatchObject({ ok: true, hasUpdate: true });
+  mocks.fetchScript.mockResolvedValueOnce(update + "\nvoid 0");
+  expect(await plugins.applyUpdate(manager.id)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("完整性"),
+  });
+  expect((await plugins.list())[0].manifest.version).toBe(manager.version);
+  expect(await plugins.applyUpdate(manager.id)).toMatchObject({
+    ok: true,
+    plugin: { manifest: { version: "1.1.0", marketSource: "q3cc" }, permissions: { ui: false } },
+  });
+  expect(mocks.fetchScript).toHaveBeenLastCalledWith(manager.updateUrl, "error");
+});
+
+it("管理器仅预览、确认后启动，支持多个音源、压缩文件、兼容状态、权限与移除", async () => {
+  const plugins = await installManager();
+  const url = "https://example.invalid/lx.js?token=private";
+  mocks.fetchScript.mockResolvedValue(lxSource);
+  const item = await plugins.previewLxImport(manager.id, url);
+  expect(item).toMatchObject({ name: "示例一", id: "custom.one", version: "1.0.0" });
+  expect(TestWorker.instances).toHaveLength(1);
+  expect(await plugins.inspectLxSources(manager.id)).toEqual([]);
+  mocks.fetchScript.mockResolvedValue("bad script");
+  expect(await plugins.finishLxImport(manager.id, item!.token, true)).toEqual({
+    ok: true,
+    id: "custom.one",
+  });
+  expect(mocks.fetchScript).toHaveBeenCalledTimes(1);
+  expect((await plugins.finishLxImport(manager.id, item!.token, true)).ok).toBe(false);
+  mocks.pick.mockResolvedValue("/lx.txt");
+  const second = lxSource
+    .replace("custom.one", "custom.two")
+    .replace("示例一", "示例二")
+    .replace("kw:", "tx:");
+  mocks.read.mockResolvedValue("gz_" + deflateSync(second).toString("base64"));
+  const fileItem = await plugins.previewLxImport(manager.id);
+  expect(fileItem?.id).toBe("custom.two");
+  expect(await plugins.finishLxImport(manager.id, fileItem!.token, true)).toMatchObject({
+    ok: true,
+  });
+  await vi.waitFor(async () =>
+    expect((await plugins.list()).every((i) => i.status.state === "ready")).toBe(true),
+  );
+  const post = vi.spyOn(TestWorker.instances[0], "postMessage");
+  expect(await plugins.inspectLxSources(manager.id)).toMatchObject([
+    {
+      id: "custom.one",
+      report: { status: "partial", details: "NCM · 无损 / 320k / 128k\nKG · 24-bit" },
+    },
+    { id: "custom.two", report: { status: "compatible" } },
+  ]);
+  const request = JSON.stringify(post.mock.calls);
+  expect(request).not.toMatch(/私密名称|custom\.one|示例|example\.invalid|private|kw|token|lx\.on/);
+  expect(
+    await plugins.resolveUrl({
+      pluginId: "custom.one",
+      source: "wy",
+      quality: "lossless",
+      musicInfo: { songmid: "fixture" },
+    }),
+  ).toEqual({ url: "https://example.invalid/flac" });
+  await plugins.setEnabled("custom.one", false);
+  await plugins.setPermission("custom.two", "network", false);
+  expect(await plugins.inspectLxSources(manager.id)).toMatchObject([
+    { report: { status: "disabled" } },
+    { report: { status: "blocked" } },
+  ]);
+  await plugins.uninstall("custom.two");
+  expect(await plugins.inspectLxSources(manager.id)).toHaveLength(1);
+  await plugins.uninstall(manager.id);
+  expect((await plugins.list()).map((item) => item.manifest.id)).toEqual(["custom.one"]);
+});
+
+it("预览取消、过期、撤销界面授权或卸载管理器均不启动音源", async () => {
+  const plugins = await installManager();
+  vi.useFakeTimers();
+  const url = "https://example.invalid/test.js";
+  mocks.pick.mockResolvedValue(null);
+  expect(await plugins.previewLxImport(manager.id)).toBeNull();
+  mocks.fetchScript.mockResolvedValue(lxSource);
+  const first = await plugins.previewLxImport(manager.id, url);
+  expect(await plugins.finishLxImport(manager.id, first!.token, false)).toEqual({ ok: true });
+  expect((await plugins.finishLxImport(manager.id, first!.token, true)).ok).toBe(false);
+  const expired = await plugins.previewLxImport(manager.id, url);
+  await vi.advanceTimersByTimeAsync(120001);
+  expect((await plugins.finishLxImport(manager.id, expired!.token, true)).ok).toBe(false);
+  const second = await plugins.previewLxImport(manager.id, url);
+  await plugins.setPermission(manager.id, "ui", false);
+  expect((await plugins.finishLxImport(manager.id, second!.token, true)).ok).toBe(false);
+  await expect(plugins.inspectLxSources(manager.id)).rejects.toThrow("界面");
+  await expect(plugins.previewLxImport(manager.id, url)).rejects.toThrow("界面");
+  await plugins.setPermission(manager.id, "ui", true);
+  const third = await plugins.previewLxImport(manager.id, url);
+  await plugins.uninstall(manager.id);
+  expect((await plugins.finishLxImport(manager.id, third!.token, true)).ok).toBe(false);
+  expect(await plugins.list()).toEqual([]);
+  expect(TestWorker.instances).toHaveLength(1);
+});
+
+it("拒绝非 LX 脚本和同名原生插件，替换同一 LX 需要重新预览并保留启停状态", async () => {
+  const plugins = await installManager();
+  const { installMobilePlugin } = await import("./index");
+  const url = "https://example.invalid/test.js";
+  await installMobilePlugin(source);
+  for (const script of [
+    managerCode,
+    source,
+    "<html>not a script</html>",
+    lxSource.replace("custom.one", "test.source"),
+    lxSource.replace("custom.one", manager.id),
+  ]) {
+    mocks.fetchScript.mockResolvedValue(script);
+    await expect(plugins.previewLxImport(manager.id, url)).rejects.toThrow();
+  }
+  mocks.fetchScript.mockResolvedValue(lxSource.replace("@version 1.0.0", "@version 2.0.0"));
+  const pending = await plugins.previewLxImport(manager.id, url);
+  await installMobilePlugin(lxSource);
+  expect((await plugins.finishLxImport(manager.id, pending!.token, true)).ok).toBe(false);
+  await plugins.setEnabled("custom.one", false);
+  const preview = await plugins.previewLxImport(manager.id, url);
+  expect(preview).toMatchObject({ previousVersion: "1.0.0", version: "2.0.0" });
+  expect((await plugins.finishLxImport(manager.id, preview!.token, true)).ok).toBe(true);
+  expect(await plugins.inspectLxSources(manager.id)).toEqual([
+    { id: "custom.one", report: { status: "disabled", details: "" } },
+  ]);
+  expect(await plugins.list()).toHaveLength(3);
 });

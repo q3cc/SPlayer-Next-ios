@@ -9,6 +9,7 @@ import IconTrash2 from "~icons/lucide/trash-2";
 const props = defineProps<{ info: PluginInfo; checking?: boolean }>();
 
 const emit = defineEmits<{
+  (event: "manage", id: string): void;
   (event: "toggle", id: string, enabled: boolean): void;
   (event: "uninstall", id: string): void;
   (event: "configure", id: string): void;
@@ -112,6 +113,12 @@ const onMenuSelect = (key: string): void => {
       </STag>
     </template>
 
+    <template v-if="info.manifest.marketSource === 'q3cc' || info.manifest.protocol === 'lx'" #tags>
+      <STag size="small" round variant="soft" type="primary">
+        {{ info.manifest.protocol === "lx" ? "LX" : t("settings.plugins.personal") }}
+      </STag>
+    </template>
+
     <!-- 错误信息 -->
     <template v-if="info.status.state === 'error'" #extra>
       <div class="rounded-md bg-red-500/10 px-2 py-1 text-xs text-red-500 break-all line-clamp-2">
@@ -121,6 +128,23 @@ const onMenuSelect = (key: string): void => {
 
     <!-- 操作 -->
     <template #actions>
+      <SButton
+        v-if="
+          info.enabled &&
+          info.status.state === 'ready' &&
+          info.status.sourceManager === 'lx' &&
+          info.permissions?.ui
+        "
+        block
+        size="small"
+        type="primary"
+        variant="secondary"
+        class="mb-2"
+        @click.stop="emit('manage', info.manifest.id)"
+      >
+        <template #icon><IconLucideAudioLines class="size-4" /></template>
+        {{ t("settings.plugins.lx.manage") }}
+      </SButton>
       <div class="flex items-center justify-between gap-2" @click.stop>
         <div class="flex items-center gap-1.5 min-w-0">
           <SButton

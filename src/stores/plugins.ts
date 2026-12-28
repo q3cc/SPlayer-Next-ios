@@ -1,11 +1,37 @@
-import type { PluginInfo, MarketPlugin, PluginGrant } from "@shared/types/plugin";
+import type {
+  PluginInfo,
+  MarketPlugin,
+  PluginGrant,
+  PluginMarketSource,
+} from "@shared/types/plugin";
+
+interface MarketListing {
+  plugins: MarketPlugin[];
+  loading: boolean;
+  failed: boolean;
+  bundled: boolean;
+}
 
 /** 插件管理 Pinia store */
 export const usePluginsStore = defineStore("plugins", () => {
   const list = shallowRef<PluginInfo[]>([]);
   const loaded = ref(false);
-  const marketPlugins = shallowRef<MarketPlugin[]>([]);
-  const marketLoaded = ref(false);
+  const markets = shallowRef<Partial<Record<PluginMarketSource, MarketListing>>>({});
+  const pendingMarkets = new Map<PluginMarketSource, Promise<void>>();
+  const lxManagers = computed(
+    () =>
+      new Set(
+        list.value
+          .filter(
+            (info) =>
+              info.enabled &&
+              info.permissions?.ui &&
+              info.status.state === "ready" &&
+              info.status.sourceManager === "lx",
+          )
+          .map((info) => info.manifest.id),
+      ),
+  );
   let unsubscribe: (() => void) | null = null;
 
   /** 按实时授权展示已就绪插件的菜单 */
@@ -64,22 +90,47 @@ export const usePluginsStore = defineStore("plugins", () => {
     return res;
   };
 
-  /** 拉取插件市场列表 */
-  const fetchMarket = async (force = false): Promise<{ ok: boolean; error?: string }> => {
-    if (marketLoaded.value && !force) return { ok: true };
-    const res = await window.api.plugins.market();
-    if (res.ok) {
-      marketPlugins.value = res.plugins;
-      marketLoaded.value = true;
-    }
-    return { ok: res.ok, error: res.error };
+  /** 每个源只保存最近一份列表，同源并发刷新复用请求，失败保留该源原有内容 */
+  const fetchMarket = async (market: PluginMarketSource, force = false): Promise<void> => {
+    const current = pendingMarkets.get(market);
+    if (current) return current;
+    const previous = markets.value[market];
+    if (previous && !previous.failed && !previous.bundled && !force) return;
+    const state = { plugins: previous?.plugins ?? [], bundled: previous?.bundled ?? false };
+    markets.value = { ...markets.value, [market]: { ...state, loading: true, failed: false } };
+    const request = window.api.plugins
+      .market(market)
+      .then((result) => {
+        if (!result.ok) throw new Error(result.error);
+        markets.value = {
+          ...markets.value,
+          [market]: {
+            plugins: result.plugins,
+            bundled: result.bundled === true,
+            loading: false,
+            failed: false,
+          },
+        };
+      })
+      .catch(() => {
+        markets.value = { ...markets.value, [market]: { ...state, loading: false, failed: true } };
+      })
+      .finally(() => pendingMarkets.delete(market));
+    pendingMarkets.set(market, request);
+    return request;
   };
 
-  /** 从市场安装 / 更新 */
+  /** 用卡片绑定的来源和摘要安装，下载地址由宿主核对 */
   const installFromMarket = async (
     plugin: MarketPlugin,
+    market: PluginMarketSource,
   ): Promise<{ ok: boolean; id?: string; error?: string }> => {
-    const res = await window.api.plugins.installFromMarket(plugin.id, plugin.version);
+    const res = await window.api.plugins.installFromMarket(
+      plugin.id,
+      plugin.version,
+      market,
+      plugin.sha256,
+    );
     if (res.ok) await load();
     return res;
   };
@@ -100,7 +151,14 @@ export const usePluginsStore = defineStore("plugins", () => {
     if (!info) return;
     // 本地先改，开关即时反映
     list.value = list.value.map((item) => (item.manifest.id === id ? { ...item, enabled } : item));
-    await window.api.plugins.setEnabled(id, enabled);
+    try {
+      await window.api.plugins.setEnabled(id, enabled);
+    } catch (error) {
+      list.value = list.value.map((item) =>
+        item.manifest.id === id ? { ...item, enabled: info.enabled } : item,
+      );
+      throw error;
+    }
   };
 
   /**
@@ -188,7 +246,8 @@ export const usePluginsStore = defineStore("plugins", () => {
     list,
     loaded,
     menuContributions,
-    marketPlugins,
+    markets,
+    lxManagers,
     fetchMarket,
     installFromMarket,
     load,

@@ -190,10 +190,12 @@ export const createPluginRuntime = (
     apiLevel: spec.apiLevel,
     locale: spec.locale,
     appVersion: spec.appVersion,
+    features: { lxManager: environment === "mobile" },
 
     request: (url: string, opts?: HostRequestOptions): Promise<HostRequestResult> =>
       hostCall(record, "request", [url, opts ?? {}]) as Promise<HostRequestResult>,
 
+    /** 仅移动端提供由宿主操作的落雪音源管理界面 */
     register: (args: RegisterArgs) => {
       if (record.disposed) return;
       record.nativeRegistered = true;
@@ -205,7 +207,15 @@ export const createPluginRuntime = (
           sources: record.registeredSources,
         });
       }
-      if (args.events || args.controls !== undefined || args.settings || args.menus) {
+      const sourceManager =
+        environment === "mobile" && args.sourceManager === "lx" ? "lx" : undefined;
+      if (
+        args.events ||
+        args.controls !== undefined ||
+        args.settings ||
+        args.menus ||
+        sourceManager
+      ) {
         if (Array.isArray(args.settings)) {
           for (const item of args.settings) {
             if (!(item.key in record.userSettingsCache)) {
@@ -215,6 +225,7 @@ export const createPluginRuntime = (
         }
         send({
           kind: "registered",
+          ...(sourceManager && { sourceManager }),
           pluginId: record.pluginId,
           events: Array.isArray(args.events) ? args.events : [],
           controls: Boolean(args.controls),
@@ -508,10 +519,16 @@ export const createPluginRuntime = (
     };
     plugins.set(spec.pluginId, record);
 
-    const markReady = (): void => {
+    /** 区分原生注册与 LX 初始化，避免把普通音源列入落雪脚本 */
+    const markReady = (protocol?: "lx"): void => {
       if (record.disposed || record.ready) return;
       record.ready = true;
-      send({ kind: "ready", pluginId: spec.pluginId, sources: record.registeredSources });
+      send({
+        kind: "ready",
+        pluginId: spec.pluginId,
+        sources: record.registeredSources,
+        ...(protocol && { protocol }),
+      });
     };
     const failInitialization = (error: Error): void => {
       if (record.disposed || record.ready) return;
@@ -593,7 +610,7 @@ export const createPluginRuntime = (
       },
       environment,
     );
-    void lxInitialization.then(markReady, failInitialization);
+    void lxInitialization.then(() => markReady("lx"), failInitialization);
 
     sandboxGlobal.globalThis = sandboxGlobal;
     sandboxGlobal.self = sandboxGlobal;
