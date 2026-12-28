@@ -1,4 +1,3 @@
-import { pluginMusicInfo, pluginSearchMode } from "@/utils/pluginSource";
 import { requiredPluginGrant } from "@shared/utils/pluginHost";
 import { pluginSearchSchema, normalizePluginSearch } from "@shared/utils/pluginSearch";
 import localforage from "localforage";
@@ -904,51 +903,28 @@ export const mobilePlugins: Required<PluginsApi> = {
     const reports = reportsSchema.length(sources.length).parse(response);
     return sources.map((info, index) => ({ id: info.manifest.id, report: reports[index] }));
   },
-  /** 原生插件自己搜索。LX 由宿主查询对应曲库，结果只绑定到所选脚本 */
   search: async (args) => {
     await initialize();
     const query = pluginSearchSchema.parse(args);
     const { pluginId, source, keyword, page, limit } = query;
-    const runtime = runtimes.get(pluginId);
-    const mode = pluginSearchMode(records.get(pluginId), source);
-    if (!runtime || !mode) throw new Error("插件搜索源不可用");
-
-    let result;
-    if (mode === "native") {
-      result = normalizePluginSearch(
-        query,
-        await call(pluginId, "musicSearch", { source, keyword, page, limit }),
-      );
-    } else {
-      const { searchSongs } = await import("@/apis/search");
-      const { items, total, hasMore } = await searchSongs(mode, keyword, (page - 1) * limit, limit);
-      const tracks = items.filter((track) => track.source === mode);
-      const originals = new Map(tracks.map((track) => [track.id, track]));
-      result = normalizePluginSearch(query, {
-        list: tracks.map((track) => ({
-          ...pluginMusicInfo(track, source),
-          album: track.album?.name,
-          cover: track.cover,
-          durationMs: track.duration,
-        })),
-        total,
-        hasMore,
-      });
-      for (const track of result.items) {
-        const original = originals.get(track.plugin!.musicInfo.id);
-        if (!original) continue;
-        track.fee = original.fee;
-        track.quality = original.quality;
-        track.explicit = original.explicit;
-        track.artists = original.artists.map(({ name }) => ({ name }));
-      }
-    }
+    const info = records.get(pluginId);
     if (
+      !info?.enabled ||
+      info.status.state !== "ready" ||
+      !info.status.sources[source]?.actions.includes("musicSearch")
+    )
+      throw new Error("插件搜索源不可用");
+    const runtime = runtimes.get(pluginId);
+    const result = await call(pluginId, "musicSearch", { source, keyword, page, limit });
+    if (
+      !runtime ||
       runtime !== runtimes.get(pluginId) ||
-      pluginSearchMode(records.get(pluginId), source) !== mode
+      !info.enabled ||
+      info.status.state !== "ready" ||
+      !info.status.sources[source]?.actions.includes("musicSearch")
     )
       throw new Error("插件搜索已取消");
-    return result;
+    return normalizePluginSearch(query, result);
   },
   /** 单独读取所选市场，网络异常不影响另一个源 */
   market: async (market = "official") => {

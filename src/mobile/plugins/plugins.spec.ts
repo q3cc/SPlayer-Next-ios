@@ -11,11 +11,9 @@ const mocks = vi.hoisted(() => ({
   databases: new Map<string, Map<string, unknown>>(),
   pick: vi.fn(),
   read: vi.fn(),
-  searchSongs: vi.fn(),
   fetchScript: vi.fn(),
   request: vi.fn(),
 }));
-vi.mock("@/apis/search", () => ({ searchSongs: mocks.searchSongs }));
 vi.mock("localforage", () => ({
   default: {
     createInstance: ({ storeName }: { storeName: string }) => {
@@ -90,7 +88,6 @@ splayer.on("musicUrl", async (req) => ({ url: "https://example.com/" + req.music
 beforeEach(async () => {
   vi.resetModules();
   mocks.databases.clear();
-  mocks.searchSongs.mockReset();
   mocks.pick.mockReset();
   mocks.read.mockReset();
   mocks.fetchScript.mockReset();
@@ -788,129 +785,4 @@ it("预置源首次确认后运行，映射音质，停用和重载不重新下�
   expect(mocks.fetchScript).not.toHaveBeenCalled();
   await reloaded.uninstall(id);
   expect(await reloaded.list()).toHaveLength(2);
-});
-
-const lxCatalog = `/**
- * @id test.lx-catalog
- * @name 星海音乐源
- * @version 1.0.0
- */
-lx.on("request", async ({source, info}) => {
-  const m = info.musicInfo;
-  if (m.interval !== "03:22" || m.albumId !== "album" || m.singer !== "A/B") throw Error("bad metadata");
-  const id = source === "kg" ? m.hash : source === "tx" ? m.strMediaMid : m.songmid;
-  return "https://example.invalid/" + source + "/" + id;
-});
-lx.send("inited", { sources: Object.fromEntries(["wy","tx","kg","kw"].map(key => [
-  key, { type: "music", actions: ["musicUrl"], qualitys: ["320k"] }
-])) });`;
-
-it.each([
-  ["wy", "netease", "42", "42"],
-  ["tx", "qqmusic", "mid", "media-mid"],
-  ["kg", "kugou", "a".repeat(32), "a".repeat(32)],
-])("LX %s 与同平台原生插件独立搜索、分页和传递歌曲标识", async (key, platform, id, expected) => {
-  const { installMobilePlugin, mobilePlugins } = await import("./index");
-  const { pluginSearchSources } = await import("@/utils/pluginSource");
-  const native =
-    source
-      .replace("test.source", "chksz.splayer-source")
-      .replace("测试音源", "ChKSz 音源")
-      .replace("wy:", key + ":")
-      .replace('["musicUrl"]', '["musicUrl", "musicSearch"]') +
-    'splayer.on("musicSearch", ({keyword}) => ({list:[{id:"native",name:keyword}]}));';
-  expect((await installMobilePlugin(native)).ok).toBe(true);
-  expect((await installMobilePlugin(lxCatalog)).ok).toBe(true);
-  await vi.waitFor(async () =>
-    expect(pluginSearchSources(await mobilePlugins.list())).toHaveLength(4),
-  );
-  const options = pluginSearchSources(await mobilePlugins.list());
-  expect(options.map((entry) => entry.label)).toEqual(
-    expect.arrayContaining([
-      "星海：NCM",
-      "星海：QM",
-      "星海：KG",
-      "ChKSz：" + { wy: "NCM", tx: "QM", kg: "KG" }[key],
-    ]),
-  );
-  const args = { source: key, keyword: " 测试曲目 ", page: 2, limit: 20 };
-  const chksz = { ...args, pluginId: "chksz.splayer-source" };
-  const lx = { ...args, pluginId: "test.lx-catalog" };
-  const song = {
-    source: platform,
-    id,
-    title: "测试曲目",
-    album: { id: "album", name: "专辑" },
-    artists: [{ name: "A" }, { name: "B" }],
-    duration: 202000,
-    fee: 1,
-    explicit: true,
-    mediaId: key === "tx" ? "media-mid" : undefined,
-  };
-  mocks.searchSongs.mockResolvedValue({
-    items: [song, song, { ...song, source: "local", id: "0" }],
-    total: 55,
-    hasMore: true,
-  });
-  const [a, b] = await Promise.all([mobilePlugins.search(chksz), mobilePlugins.search(lx)]);
-  expect(mocks.searchSongs).toHaveBeenCalledExactlyOnceWith(platform, "测试曲目", 20, 20);
-  expect(a.items[0]?.id).toBe("plugin:chksz.splayer-source:" + key + ":native");
-  expect(b).toMatchObject({
-    total: 55,
-    hasMore: true,
-    items: [
-      {
-        id: "plugin:test.lx-catalog:" + key + ":" + id,
-        source: "plugin",
-        title: "测试曲目",
-        artists: song.artists,
-        fee: 1,
-        explicit: true,
-        duration: 202000,
-        plugin: {
-          pluginId: lx.pluginId,
-          source: key,
-          musicInfo: { id, songmid: id, albumId: "album", interval: "03:22" },
-        },
-      },
-    ],
-  });
-  const musicInfo = b.items[0].plugin!.musicInfo;
-  expect(
-    await mobilePlugins.resolveUrl({
-      pluginId: lx.pluginId,
-      source: key,
-      musicInfo: { ...musicInfo, songmid: id },
-    }),
-  ).toMatchObject({ url: "https://example.invalid/" + key + "/" + expected });
-  await mobilePlugins.setEnabled(lx.pluginId, false);
-  await expect(mobilePlugins.search(lx)).rejects.toThrow("不可用");
-  expect((await mobilePlugins.search(chksz)).items).toEqual(a.items);
-  expect(mocks.searchSongs).toHaveBeenCalledTimes(1);
-});
-
-it("LX 不支持的平台或关闭联网后不请求曲库，并丢弃关停前的搜索结果", async () => {
-  const { installMobilePlugin, mobilePlugins } = await import("./index");
-  const { pluginSearchSources } = await import("@/utils/pluginSource");
-  await installMobilePlugin(lxCatalog);
-  await vi.waitFor(async () =>
-    expect(pluginSearchSources(await mobilePlugins.list())).toHaveLength(3),
-  );
-  const args = { pluginId: "test.lx-catalog", source: "wy", keyword: "测试" };
-  await expect(mobilePlugins.search({ ...args, source: "kw" })).rejects.toThrow("不可用");
-  let finish!: () => void;
-  mocks.searchSongs.mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        finish = () => resolve({ items: [], total: 0, hasMore: false });
-      }),
-  );
-  const search = mobilePlugins.search(args);
-  await vi.waitFor(() => expect(mocks.searchSongs).toHaveBeenCalledOnce());
-  await mobilePlugins.setPermission(args.pluginId, "network", false);
-  finish();
-  await expect(search).rejects.toThrow("已取消");
-  expect(pluginSearchSources(await mobilePlugins.list())).toEqual([]);
-  await expect(mobilePlugins.search(args)).rejects.toThrow("不可用");
-  expect(mocks.searchSongs).toHaveBeenCalledOnce();
 });

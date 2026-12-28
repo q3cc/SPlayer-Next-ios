@@ -3,8 +3,6 @@ import type { Track } from "@shared/types/player";
 import { ErrorCode } from "@shared/types/errors";
 
 const mocks = vi.hoisted(() => ({
-  plugins: [] as unknown[],
-  resolveUrl: vi.fn(),
   netease: vi.fn(),
   qqmusic: vi.fn(),
   kugou: vi.fn(),
@@ -19,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: () => mocks.settings,
 }));
-vi.mock("@/stores/plugins", () => ({ usePluginsStore: () => ({ list: mocks.plugins }) }));
+vi.mock("@/stores/plugins", () => ({ usePluginsStore: () => ({ list: [] }) }));
 vi.mock("@/stores/user", () => ({ useUserStore: () => ({ isLoggedIn: false }) }));
 vi.mock("@/apis/song/netease", () => ({ resolveNeteaseUrl: mocks.netease }));
 vi.mock("@/apis/song/qqmusic", () => ({ resolveQQMusicUrl: mocks.qqmusic }));
@@ -30,8 +28,6 @@ import { resolveDownloadSource } from "./download/source";
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.plugins.length = 0;
-  mocks.resolveUrl.mockReset();
   mocks.netease.mockReset();
   mocks.lookup.mockReset().mockResolvedValue(null);
   mocks.cacheLookup.mockReset().mockResolvedValue(null);
@@ -39,7 +35,6 @@ beforeEach(() => {
   mocks.settings.system.cache.songCache.enabled = false;
   Object.assign(window, {
     api: {
-      plugins: { resolveUrl: mocks.resolveUrl },
       download: { lookup: mocks.lookup },
       cache: { song: { lookup: mocks.cacheLookup } },
     },
@@ -192,42 +187,4 @@ describe("音源解析失败原因", () => {
     });
     expect(mocks.error).toHaveBeenCalledExactlyOnceWith(ErrorCode.NETEASE_UNAVAILABLE);
   });
-});
-
-it("同一平台上只调用搜索结果所属的插件并保留 QM 的独立歌曲标识", async () => {
-  for (const id of ["sample.lx", "chksz.splayer-source"]) {
-    mocks.plugins.push({
-      manifest: { id },
-      enabled: true,
-      status: { state: "ready", sources: { tx: { actions: ["musicUrl"] } } },
-    });
-  }
-  const track: Track = {
-    id: "plugin:chksz.splayer-source:tx:example",
-    source: "plugin",
-    title: "示例",
-    duration: 202000,
-    artists: [],
-    plugin: {
-      pluginId: "chksz.splayer-source",
-      source: "tx",
-      musicInfo: { id: "example", songmid: "qm-mid", name: "示例" },
-    },
-  };
-  mocks.resolveUrl.mockResolvedValueOnce({ url: "https://example.invalid/fixture" });
-  expect(await resolveTrackSource(track)).toMatchObject({
-    provider: "plugin",
-    pluginId: "chksz.splayer-source",
-  });
-  expect(mocks.resolveUrl).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      pluginId: "chksz.splayer-source",
-      source: "tx",
-      musicInfo: expect.objectContaining({ songmid: "qm-mid" }),
-    }),
-  );
-  mocks.plugins.pop();
-  expect(await resolveTrackSource(track, { silent: true })).toBeNull();
-  expect(mocks.resolveUrl).toHaveBeenCalledOnce();
-  expect(mocks.qqmusic).not.toHaveBeenCalled();
 });

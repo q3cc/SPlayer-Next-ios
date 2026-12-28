@@ -462,8 +462,6 @@
     "title": "搜索",
     "plugins": "插件",
     "pluginSource": "选择音源",
-    "lxCatalog": "曲库来自 {platform}",
-    "enableLx": "在「管理音源」中开启一个音源，或导入自己的 LX 脚本",
     "titleSuffix": "的搜索结果",
     "emptyKeyword": "请输入关键词开始搜索",
     "noResults": "没有找到匹配内容",

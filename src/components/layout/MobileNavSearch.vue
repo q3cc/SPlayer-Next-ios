@@ -16,7 +16,6 @@ import IconLucideListMusic from "~icons/lucide/list-music";
 
 const { t, locale } = useI18n();
 const router = useRouter();
-const route = useRoute();
 const data = useDataStore();
 const status = useStatusStore();
 
@@ -96,23 +95,12 @@ const suggestSections = computed(() => {
   ].filter((sec) => sec.items.length > 0);
 });
 
-/** 继续搜索时保持已选的平台和插件，离开搜索页面后不沿用 */
+/** 跳转到搜索页 */
 const submit = (raw: string): void => {
   const word = raw.trim();
   if (!word) return;
   data.addSearchHistory(word);
-  const keepPlugin =
-    route.name === "search" &&
-    (route.query.platform === "plugin" || (route.query.plugin && route.query.source));
-  router.push({
-    name: "search",
-    query: {
-      q: word,
-      ...(keepPlugin
-        ? { platform: "plugin", plugin: route.query.plugin, source: route.query.source }
-        : {}),
-    },
-  });
+  router.push({ name: "search", query: { q: word } });
   dialogOpen.value = false;
 };
 
